@@ -1,0 +1,15 @@
+# Cloudflare settings for the MOT Reminders demo.
+name = "mot-reminders-demo"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+# The nightly check: 06:00 UTC every day.
+[triggers]
+crons = ["0 6 * * *"]
+
+# The database. Create it once with:  npx wrangler d1 create mot-reminders-demo
+# then paste the id it prints below.
+[[d1_databases]]
+binding = "DB"
+database_name = "mot-reminders-demo"
+database_id = "f5a48a33-ec8a-42a9-b0db-b7314503703e"

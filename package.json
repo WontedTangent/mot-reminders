@@ -1,0 +1,12 @@
+{
+  "name": "mot-reminders",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --no-warnings --test tests/*.test.js",
+    "start": "node --no-warnings tests/helpers/serve.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.175.0"
+  }
+}

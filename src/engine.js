@@ -5,6 +5,12 @@ export const DEFAULT_REMINDER_DAYS = [30, 7];
 export const OPT_OUT_LINE = 'Reply STOP to opt out.';
 export const DEFAULT_TEMPLATE =
   'Hi {name}, the MOT on your {reg} is due on {date}. Call {garage} on {phone} to book. ' + OPT_OUT_LINE;
+export const EMAIL_STOP_LINE = 'To stop these reminders, just reply to this email.';
+export const DEFAULT_EMAIL_TEMPLATE =
+  'Hi {name},\n\nThe MOT on your {reg} is due on {date}. Call {garage} on {phone} to book it in.\n\n' + EMAIL_STOP_LINE + '\n\n{garage}';
+export const EMAIL_SUBJECT = 'MOT reminder for {reg}: due {date}';
+// What to do when a customer has both a mobile and an email: 'both', 'sms' or 'email'.
+export const DEFAULT_BOTH_RULE = 'both';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -35,6 +41,24 @@ export function normaliseMobile(input) {
 export function formatMobile(mobile) {
   const m = /^\+44(7\d{3})(\d{6})$/.exec(mobile || '');
   return m ? `0${m[1]} ${m[2]}` : mobile;
+}
+
+// A phone number as a garage would type it: a mobile (can be texted) or a landline (can be rung).
+export function normalisePhone(input) {
+  const mobile = normaliseMobile(input);
+  if (mobile) return { mobile, landline: null };
+  let digits = String(input ?? '').replace(/\D/g, '');
+  if (digits.startsWith('44')) digits = '0' + digits.slice(2);
+  return /^0[123]\d{8,9}$/.test(digits) ? { mobile: null, landline: digits } : null;
+}
+
+export function formatLandline(landline) {
+  return landline ? `${landline.slice(0, 5)} ${landline.slice(5)}` : '';
+}
+
+export function normaliseEmail(input) {
+  const email = String(input ?? '').trim().toLowerCase();
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
 }
 
 // ---------- dates (ISO YYYY-MM-DD strings throughout) ----------
@@ -91,22 +115,39 @@ export function statusFor(days, reminderDays = DEFAULT_REMINDER_DAYS) {
   return 'ok';
 }
 
-// Which reminder, if any, this customer should get today.
-// `sent` is the list of reminders already queued for them: [{ stage, mot_due }].
-export function pickReminder(customer, todayIso, reminderDays = DEFAULT_REMINDER_DAYS, sent = []) {
-  if (customer.opted_out) return null;
+// How this customer can be reached: 'sms', 'email', or 'call' (the garage rings them).
+export function channelsFor(customer, bothRule = DEFAULT_BOTH_RULE) {
+  if (customer.opted_out) return [];
+  const hasMobile = Boolean(customer.mobile);
+  const hasEmail = Boolean(customer.email);
+  if (hasMobile && hasEmail) {
+    if (bothRule === 'sms') return ['sms'];
+    if (bothRule === 'email') return ['email'];
+    return ['sms', 'email'];
+  }
+  if (hasMobile) return ['sms'];
+  if (hasEmail) return ['email'];
+  return ['call'];
+}
+
+// Which reminders, if any, this customer should get today.
+// `sent` is what has already been queued for them: [{ stage, mot_due, channel }].
+export function pickReminders(customer, todayIso, reminderDays = DEFAULT_REMINDER_DAYS, sent = [], bothRule = DEFAULT_BOTH_RULE) {
+  const channels = channelsFor(customer, bothRule);
+  if (channels.length === 0) return [];
   const days = daysUntil(customer.mot_due, todayIso);
-  if (days < 0) return null;
-  // The nearest stage that has been reached: someone added 5 days before gets the 7-day text only.
+  if (days < 0) return [];
+  // The nearest stage that has been reached: someone added 5 days before gets the 7-day reminder only.
   const stage = [...reminderDays].sort((a, b) => a - b).find(s => days <= s);
-  if (stage === undefined) return null;
-  const already = sent.some(m => m.stage === stage && m.mot_due === customer.mot_due);
-  return already ? null : { stage, days };
+  if (stage === undefined) return [];
+  return channels
+    .filter(channel => !sent.some(m => m.stage === stage && m.mot_due === customer.mot_due && m.channel === channel))
+    .map(channel => ({ stage, days, channel }));
 }
 
 // ---------- wording ----------
 
-export function renderMessage(template, customer, garage, days) {
+function fillIn(template, customer, garage, days) {
   const firstName = String(customer.name || '').trim().split(/\s+/)[0] || 'there';
   const values = {
     name: firstName,
@@ -116,11 +157,26 @@ export function renderMessage(template, customer, garage, days) {
     phone: garage.phone,
     days: String(days)
   };
-  let text = String(template || DEFAULT_TEMPLATE).replace(/\{(\w+)\}/g, (whole, key) => (key in values ? values[key] : whole));
+  return String(template).replace(/\{(\w+)\}/g, (whole, key) => (key in values ? values[key] : whole));
+}
+
+export function renderMessage(template, customer, garage, days) {
+  let text = fillIn(template || DEFAULT_TEMPLATE, customer, garage, days);
   text = text.replace(/\s+/g, ' ').trim();
   // The opt-out line is not optional, whatever the garage writes.
   if (!/reply stop/i.test(text)) text = `${text} ${OPT_OUT_LINE}`;
   return text;
+}
+
+// An email keeps its line breaks, and always says how to stop the reminders.
+export function renderEmail(template, customer, garage, days) {
+  let body = fillIn(template || DEFAULT_EMAIL_TEMPLATE, customer, garage, days)
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!/stop/i.test(body)) body = `${body}\n\n${EMAIL_STOP_LINE}`;
+  return { subject: fillIn(EMAIL_SUBJECT, customer, garage, days), body };
 }
 
 const GSM_BASIC = new Set(
@@ -163,7 +219,8 @@ function splitRow(line) {
   return cells.map(c => c.trim());
 }
 
-// Four columns: name, mobile, registration, MOT due date. A heading line is skipped.
+// Five columns: name, phone, email, registration, MOT due date. Phone and email may be empty.
+// Four columns also work: name, phone or email, registration, due date. A heading line is skipped.
 export function parseCustomerList(text) {
   const rows = [];
   const errors = [];
@@ -175,26 +232,36 @@ export function parseCustomerList(text) {
     const cells = splitRow(line);
     const lineNumber = index + 1;
 
-    if (!seenData && /name/i.test(cells[0] || '') && !normaliseMobile(cells[1])) {
+    const second = cells[1] || '';
+    if (!seenData && /name/i.test(cells[0] || '') && !normalisePhone(second) && !second.includes('@')) {
       seenData = true; // a heading line
       return;
     }
     seenData = true;
 
     if (cells.length < 4) {
-      errors.push({ line: lineNumber, problem: 'needs four columns: name, mobile, registration, MOT due date' });
+      errors.push({ line: lineNumber, problem: 'needs name, phone, email, registration and MOT due date' });
       return;
     }
-    const [name, mobileRaw, regRaw, dueRaw] = cells;
-    const mobile = normaliseMobile(mobileRaw);
+    let name, phoneRaw, emailRaw, regRaw, dueRaw;
+    if (cells.length >= 5) {
+      [name, phoneRaw, emailRaw, regRaw, dueRaw] = cells;
+    } else {
+      [name, phoneRaw, regRaw, dueRaw] = cells;
+      emailRaw = '';
+      if (phoneRaw.includes('@')) { emailRaw = phoneRaw; phoneRaw = ''; }
+    }
+    const phone = phoneRaw ? normalisePhone(phoneRaw) : { mobile: null, landline: null };
+    const email = emailRaw ? normaliseEmail(emailRaw) : null;
     const reg = normaliseReg(regRaw);
     const motDue = parseDate(dueRaw);
 
     if (!name) errors.push({ line: lineNumber, problem: 'name is missing' });
-    else if (!mobile) errors.push({ line: lineNumber, problem: 'mobile number is not a UK mobile' });
+    else if (!phone) errors.push({ line: lineNumber, problem: 'phone number is not a UK number' });
+    else if (emailRaw && !email) errors.push({ line: lineNumber, problem: 'email address is not valid' });
     else if (!reg) errors.push({ line: lineNumber, problem: 'registration is missing or not valid' });
     else if (!motDue) errors.push({ line: lineNumber, problem: 'MOT due date is not a date (use DD/MM/YYYY)' });
-    else rows.push({ name: name.slice(0, 80), mobile, reg, mot_due: motDue });
+    else rows.push({ name: name.slice(0, 80), mobile: phone.mobile, landline: phone.landline, email, reg, mot_due: motDue });
   });
 
   return { rows, errors };
@@ -203,25 +270,34 @@ export function parseCustomerList(text) {
 // ---------- demo data ----------
 
 // Invented people. The mobile numbers are in the range Ofcom reserves for TV and
-// radio drama (07700 900000 to 900999), so they can never reach a real phone.
+// radio drama (07700 900000 to 900999) and the landlines in 01632 960000 to 960999,
+// so they can never reach a real phone. The email addresses use example.com,
+// which is reserved for examples and cannot receive mail.
 export function sampleCustomers(todayIso) {
   const people = [
-    ['Priya Shah', '900123', 'MT21KXA', 30],
-    ['Daniel Okafor', '900456', 'YK19RBD', 7],
-    ['Megan Hughes', '900218', 'DN68LPF', 3],
-    ['Tom Whitaker', '900377', 'PJ15VHC', 14],
-    ['Aisha Rahman', '900542', 'WA70GNE', 21],
-    ['Callum Reid', '900605', 'SK17TZM', -5],
-    ['Sophie Brennan', '900731', 'BX22OKU', -20],
-    ['Marek Nowak', '900804', 'FL66AWR', 45],
-    ['Helen Cartwright', '900919', 'MW19JDY', 90],
-    ['Jamal Edwards', '900062', 'LC23UEH', 180],
-    ['Lucy Fairhurst', '900288', 'RV14CSO', 250],
-    ['Owen Pritchard', '900490', 'GD20XNB', 28, true]
+    // name, mobile ending, landline ending, email, registration, days until due, opted out
+    ['Priya Shah', '900123', null, null, 'MT21KXA', 30],
+    ['Daniel Okafor', '900456', null, null, 'YK19RBD', 7],
+    ['Megan Hughes', '900218', null, null, 'DN68LPF', 3],
+    ['Tom Whitaker', '900377', null, null, 'PJ15VHC', 14],
+    ['Aisha Rahman', '900542', null, null, 'WA70GNE', 21],
+    ['Callum Reid', '900605', null, null, 'SK17TZM', -5],
+    ['Sophie Brennan', '900731', null, null, 'BX22OKU', -20],
+    ['Marek Nowak', '900804', null, null, 'FL66AWR', 45],
+    ['Helen Cartwright', '900919', null, null, 'MW19JDY', 90],
+    ['Jamal Edwards', '900062', null, null, 'LC23UEH', 180],
+    ['Lucy Fairhurst', '900288', null, null, 'RV14CSO', 250],
+    ['Owen Pritchard', '900490', null, null, 'GD20XNB', 28, true],
+    ['Rachel Okonkwo', null, null, 'rachel.okonkwo@example.com', 'HN18FKD', 7],
+    ['Dev Patel', '900615', null, 'dev.patel@example.com', 'EA69MZT', 30],
+    ['Brian Holt', null, '960456', null, 'KP12WLG', 6],
+    ['Irene Maddox', null, null, null, 'CU16YBN', 25]
   ];
-  return people.map(([name, tail, reg, offset, optedOut]) => ({
+  return people.map(([name, mobileTail, landlineTail, email, reg, offset, optedOut]) => ({
     name,
-    mobile: `+447700${tail}`,
+    mobile: mobileTail ? `+447700${mobileTail}` : null,
+    landline: landlineTail ? `01632${landlineTail}` : null,
+    email,
     reg,
     mot_due: addDays(todayIso, offset),
     opted_out: optedOut ? 1 : 0

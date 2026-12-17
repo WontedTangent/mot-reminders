@@ -43,7 +43,7 @@ main { max-width: 1040px; margin: 0 auto; padding: 18px 16px 60px; }
 .tile .l { font-size: 14px; color: var(--muted); margin-top: 2px; }
 .tile.now { border-top-color: var(--red); } .tile.now .n { color: var(--red); }
 .tile.soon { border-top-color: var(--amber); } .tile.soon .n { color: var(--amber); }
-.tile.sent { border-top-color: var(--green); } .tile.sent .n { color: var(--green); }
+.tile.ring { border-top-color: var(--green); } .tile.ring .n { color: var(--green); }
 
 .clock { margin-top: 14px; background: var(--card); border: 1px solid var(--line); padding: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .clock .when { font: 700 22px/1.1 var(--cond); letter-spacing: .02em; margin-right: auto; }
@@ -61,8 +61,8 @@ main { max-width: 1040px; margin: 0 auto; padding: 18px 16px 60px; }
 .notice { margin-top: 10px; padding: 9px 12px; border-left: 5px solid var(--green); background: var(--green-soft); font-weight: 500; }
 .notice.bad { border-left-color: var(--red); background: var(--red-soft); }
 
-.tabs { display: flex; gap: 4px; margin-top: 22px; border-bottom: 3px solid var(--ink); }
-.tab { border: 0; background: transparent; padding: 9px 16px 7px; font: 700 20px/1 var(--cond); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border-radius: 3px 3px 0 0; }
+.tabs { display: flex; gap: 4px; margin-top: 22px; border-bottom: 3px solid var(--ink); overflow-x: auto; }
+.tab { border: 0; background: transparent; white-space: nowrap; padding: 9px 16px 7px; font: 700 20px/1 var(--cond); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border-radius: 3px 3px 0 0; }
 .tab[aria-selected=true] { background: var(--ink); color: var(--paper); }
 .tab .count { font: 600 14px/1 var(--body); margin-left: 4px; opacity: .8; }
 
@@ -86,7 +86,14 @@ p.help { color: var(--muted); font-size: 14px; margin: 4px 0 10px; }
 .acts { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .empty { padding: 22px 12px; color: var(--muted); text-align: center; }
 
-.form { display: grid; grid-template-columns: 1.3fr 1fr .9fr .9fr auto; gap: 8px; align-items: end; }
+.form { display: grid; grid-template-columns: 1.2fr 1fr 1.3fr .9fr .9fr auto; gap: 8px; align-items: end; }
+select { font: inherit; padding: 8px 10px; border: 1px solid var(--ink); border-radius: 3px; background: #fff; width: 100%; margin-top: 3px; }
+.reach { display: inline-block; margin-left: 6px; padding: 0 7px; border: 1px solid var(--line); border-radius: 99px; font-size: 12px; font-weight: 600; color: var(--muted); background: #fff; }
+.reach.call { border-color: var(--amber); color: var(--amber); }
+.row.done { opacity: .55; }
+.row.done .who b { text-decoration: line-through; }
+.subject { margin-top: 10px; font-weight: 600; }
+.bubble.email { background: #fff; border-color: var(--line); border-radius: 4px; white-space: pre-wrap; margin-top: 6px; }
 label.f { display: block; font-size: 13px; font-weight: 600; }
 label.f input, label.f textarea { display: block; width: 100%; margin-top: 3px; padding: 8px 10px; border: 1px solid var(--ink); border-radius: 3px; background: #fff; font-weight: 400; font-size: 16px; }
 textarea { min-height: 110px; resize: vertical; }
@@ -120,7 +127,8 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   .row .due { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .form, .settings { grid-template-columns: 1fr; }
   .clock .when { flex-basis: 100%; }
-  .tab { padding: 9px 11px 7px; font-size: 18px; }
+  .tab { flex: 1; padding: 8px 2px 6px; font-size: 16px; letter-spacing: .02em; text-align: center; }
+  .tab .count { display: block; font-size: 12px; margin: 3px 0 0; }
 }
 @media (prefers-reduced-motion: no-preference) { .btn, .tab { transition: background-color .12s; } }
 </style>
@@ -144,7 +152,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     <div class="tile now"><div class="n" id="nNow">0</div><div class="l" id="lNow">due within 7 days</div></div>
     <div class="tile soon"><div class="n" id="nSoon">0</div><div class="l" id="lSoon">due within 30 days</div></div>
     <div class="tile"><div class="n" id="nOver">0</div><div class="l">overdue</div></div>
-    <div class="tile sent"><div class="n" id="nTexts">0</div><div class="l">texts queued so far</div></div>
+    <div class="tile ring"><div class="n" id="nCalls">0</div><div class="l">to ring</div></div>
   </div>
 
   <div class="clock">
@@ -158,7 +166,8 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
 
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" id="tab-customers" aria-selected="true" aria-controls="panel-customers">Customers<span class="count" id="cCustomers"></span></button>
-    <button class="tab" role="tab" id="tab-texts" aria-selected="false" aria-controls="panel-texts">Texts<span class="count" id="cTexts"></span></button>
+    <button class="tab" role="tab" id="tab-texts" aria-selected="false" aria-controls="panel-texts">Messages<span class="count" id="cTexts"></span></button>
+    <button class="tab" role="tab" id="tab-calls" aria-selected="false" aria-controls="panel-calls">To ring<span class="count" id="cCalls"></span></button>
     <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings">Settings</button>
   </div>
 
@@ -168,7 +177,8 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     <h2>Add a customer</h2>
     <form class="form" id="addForm">
       <label class="f">Name<input id="aName" required maxlength="80" autocomplete="off"></label>
-      <label class="f">Mobile<input id="aMobile" required inputmode="tel" placeholder="07…" autocomplete="off"></label>
+      <label class="f">Phone (if known)<input id="aPhone" inputmode="tel" placeholder="07… or landline" autocomplete="off"></label>
+      <label class="f">Email (if known)<input id="aEmail" type="email" placeholder="name@example.com" autocomplete="off"></label>
       <label class="f">Registration<input id="aReg" required maxlength="8" placeholder="AB12 CDE" autocomplete="off" style="text-transform:uppercase"></label>
       <label class="f">MOT due<input id="aDue" type="date" required></label>
       <button class="btn go" type="submit">Add</button>
@@ -176,16 +186,21 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
 
     <details>
       <summary>Paste a list from a spreadsheet</summary>
-      <p class="help">One customer per line: name, mobile, registration, MOT due date (DD/MM/YYYY). Commas or tabs both work. A car already on the list is updated.</p>
-      <label class="f">Customer list<textarea id="importText" placeholder="Ann Bell, 07700 900999, AB12 CDE, 01/06/2027"></textarea></label>
+      <p class="help">One customer per line: name, phone, email, registration, MOT due date (DD/MM/YYYY). Leave phone or email empty if you don't have it. Commas or tabs both work. A car already on the list is updated.</p>
+      <label class="f">Customer list<textarea id="importText" placeholder="Ann Bell, 07700 900999, ann@example.com, AB12 CDE, 01/06/2027"></textarea></label>
       <button class="btn" id="importBtn" type="button" style="margin-top:8px">Import</button>
       <ul class="errs" id="importErrors" hidden></ul>
     </details>
   </section>
 
   <section class="panel" id="panel-texts" role="tabpanel" aria-labelledby="tab-texts" hidden>
-    <p class="help">Every text the service has queued. In dry run they are written here and not sent.</p>
+    <p class="help">Every text and email the service has queued. In dry run they are written here and not sent.</p>
     <div class="texts" id="textRows"></div>
+  </section>
+
+  <section class="panel" id="panel-calls" role="tabpanel" aria-labelledby="tab-calls" hidden>
+    <p class="help">Customers with no mobile or email can't be sent a reminder, so they are listed here to ring when their MOT is coming up.</p>
+    <div class="rows" id="callRows"></div>
   </section>
 
   <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -193,19 +208,31 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
       <label class="f">Garage name<input id="sName" required maxlength="60"></label>
       <label class="f">Phone number for bookings<input id="sPhone" required maxlength="20" inputmode="tel"></label>
       <label class="f wide">Send a reminder this many days before the MOT is due<input id="sDays" required placeholder="30, 7" inputmode="numeric"></label>
-      <label class="f wide">Wording<textarea id="sTemplate" required maxlength="300"></textarea></label>
-      <p class="help wide">These are filled in for each customer: {name} {reg} {date} {garage} {phone} {days}. "Reply STOP to opt out." is always included.</p>
+      <label class="f wide">If a customer has both a mobile and an email
+        <select id="sBoth">
+          <option value="both">Send a text and an email</option>
+          <option value="sms">Send a text only</option>
+          <option value="email">Send an email only (saves the cost of the text)</option>
+        </select>
+      </label>
+      <label class="f wide">Text wording<textarea id="sTemplate" required maxlength="300"></textarea></label>
+      <label class="f wide">Email wording<textarea id="sEmailTemplate" required maxlength="1000" style="min-height:170px"></textarea></label>
+      <p class="help wide">These are filled in for each customer: {name} {reg} {date} {garage} {phone} {days}. A text always includes "Reply STOP to opt out." and an email always says how to stop the reminders.</p>
       <div class="wide"><button class="btn go" type="submit">Save settings</button></div>
     </form>
     <h2>What a customer would receive</h2>
+    <p class="help">As a text:</p>
     <div class="bubble preview" id="preview"></div>
     <p class="help" id="previewNote"></p>
+    <p class="help">As an email:</p>
+    <div class="subject" id="previewSubject"></div>
+    <div class="bubble email preview" id="previewEmail"></div>
     <h2>Demo data</h2>
     <p class="help">Puts the invented customers and the original settings back, and clears the queued texts.</p>
     <button class="btn danger" id="resetBtn" type="button">Reset demo data</button>
   </section>
 
-  <p class="foot">Demonstration only. The customers are invented and the phone numbers cannot reach a real phone. MOT Reminders by PurePC.</p>
+  <p class="foot">Demonstration only. The customers are invented, and their phone numbers and email addresses cannot reach anyone. MOT Reminders by PurePC.</p>
 </main>
 
 <script>
@@ -261,8 +288,11 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
       var plateCell = el('div');
       plateCell.appendChild(el('span', 'plate', c.regShown));
       var who = el('div', 'who');
-      who.appendChild(el('b', '', c.name));
-      who.appendChild(el('span', '', c.mobileShown + (c.opted_out ? ' · opted out' : '')));
+      var reachText = { sms: 'Text', email: 'Email', both: 'Text + email', call: 'Ring' }[c.reach];
+      var nameLine = el('b', '', c.name);
+      nameLine.appendChild(el('span', 'reach' + (c.reach === 'call' ? ' call' : ''), c.opted_out ? 'Opted out' : reachText));
+      who.appendChild(nameLine);
+      who.appendChild(el('span', '', c.contact));
       var due = el('div', 'due');
       due.appendChild(el('b', '', c.dueShown));
       due.appendChild(el('span', 'chip ' + c.status, daysText(c)));
@@ -290,20 +320,49 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     var box = $('textRows');
     box.textContent = '';
     if (!state.messages.length) { box.appendChild(el('div', 'empty', 'Nothing queued yet. Press "Run tonight\'s check".')); return; }
+    var isEmail = function (m) { return m.channel === 'email'; };
     state.messages.forEach(function (m) {
       var card = el('div', 'text');
       var to = el('div', 'to');
       to.appendChild(el('b', '', 'To ' + m.to_name));
       to.appendChild(el('span', '', m.toShown));
       to.appendChild(el('span', 'plate', m.regShown)).style.fontSize = '15px';
-      to.appendChild(el('span', 'chip', m.stage + '-day reminder'));
+      to.appendChild(el('span', 'chip', (isEmail(m) ? 'Email · ' : 'Text · ') + m.stage + '-day reminder'));
       card.appendChild(to);
-      card.appendChild(el('div', 'bubble', m.body));
+      if (isEmail(m)) card.appendChild(el('div', 'subject', 'Subject: ' + m.subject));
+      card.appendChild(el('div', isEmail(m) ? 'bubble email' : 'bubble', m.body));
       var meta = el('div', 'meta');
-      meta.appendChild(document.createTextNode('Queued ' + m.runShown + ' · ' + plural(m.parts, 'text', 'texts') + ' · '));
+      meta.appendChild(document.createTextNode('Queued ' + m.runShown + ' · ' + (isEmail(m) ? '1 email' : plural(m.parts, 'text', 'texts')) + ' · '));
       meta.appendChild(el('b', '', 'not sent (dry run)'));
       card.appendChild(meta);
       box.appendChild(card);
+    });
+  }
+
+  function renderCalls() {
+    var box = $('callRows');
+    box.textContent = '';
+    if (!state.calls.length) { box.appendChild(el('div', 'empty', 'Nobody to ring. Customers without a mobile or email appear here when their MOT is coming up.')); return; }
+    state.calls.forEach(function (c) {
+      var done = c.status === 'called';
+      var row = el('div', 'row' + (done ? ' done' : ''));
+      var plateCell = el('div');
+      plateCell.appendChild(el('span', 'plate', c.regShown));
+      var who = el('div', 'who');
+      who.appendChild(el('b', '', c.to_name));
+      who.appendChild(el('span', '', c.phoneShown ? 'Ring ' + c.phoneShown : 'No number on file'));
+      var due = el('div', 'due');
+      due.appendChild(el('b', '', 'MOT due ' + c.dueShown));
+      due.appendChild(el('span', 'chip ' + (c.days < 0 ? 'overdue' : c.days <= 7 ? 'due-now' : 'due-soon'), daysText(c)));
+      var acts = el('div', 'acts');
+      var tick = el('button', done ? 'btn small' : 'btn small go', done ? 'Called. Undo' : 'Mark as called');
+      tick.type = 'button';
+      tick.addEventListener('click', function () {
+        api('POST', '/api/calls/' + c.id, { done: !done }).then(load).catch(showError);
+      });
+      acts.appendChild(tick);
+      row.appendChild(plateCell); row.appendChild(who); row.appendChild(due); row.appendChild(acts);
+      box.appendChild(row);
     });
   }
 
@@ -314,22 +373,28 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     $('nNow').textContent = state.counts.dueNow;
     $('nSoon').textContent = state.counts.dueSoon;
     $('nOver').textContent = state.counts.overdue;
-    $('nTexts').textContent = state.counts.texts;
+    $('nCalls').textContent = state.counts.toCall;
     $('lNow').textContent = 'due within ' + plural(days[0], 'day', 'days');
     $('lSoon').textContent = days.length > 1 ? 'due within ' + days[days.length - 1] + ' days' : 'coming up';
     $('todayShown').textContent = 'Today is ' + state.todayShown;
     $('todayNote').textContent = state.today === state.realToday ? 'The real date.' : 'A pretend date, to show what happens over time.';
     $('pretend').value = state.today;
     $('cCustomers').textContent = '(' + state.counts.customers + ')';
-    $('cTexts').textContent = '(' + state.counts.texts + ')';
+    $('cTexts').textContent = '(' + state.counts.messages + ')';
+    $('cCalls').textContent = '(' + state.counts.toCall + ')';
     if (document.activeElement !== $('sName')) $('sName').value = g.name;
     if (document.activeElement !== $('sPhone')) $('sPhone').value = g.phone;
     if (document.activeElement !== $('sDays')) $('sDays').value = g.reminderDays.join(', ');
     if (document.activeElement !== $('sTemplate')) $('sTemplate').value = g.template;
-    $('preview').textContent = state.preview;
-    $('previewNote').textContent = state.preview.length + ' characters.';
+    if (document.activeElement !== $('sEmailTemplate')) $('sEmailTemplate').value = g.emailTemplate;
+    $('sBoth').value = g.bothRule;
+    $('preview').textContent = state.preview.sms;
+    $('previewNote').textContent = state.preview.sms.length + ' characters.';
+    $('previewSubject').textContent = 'Subject: ' + state.preview.emailSubject;
+    $('previewEmail').textContent = state.preview.emailBody;
     renderCustomers();
     renderTexts();
+    renderCalls();
   }
 
   function load() {
@@ -351,9 +416,9 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   }
 
   // ----- tabs -----
-  ['customers', 'texts', 'settings'].forEach(function (name) {
+  ['customers', 'texts', 'calls', 'settings'].forEach(function (name) {
     $('tab-' + name).addEventListener('click', function () {
-      ['customers', 'texts', 'settings'].forEach(function (other) {
+      ['customers', 'texts', 'calls', 'settings'].forEach(function (other) {
         $('tab-' + other).setAttribute('aria-selected', other === name ? 'true' : 'false');
         $('panel-' + other).hidden = other !== name;
       });
@@ -380,7 +445,10 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   $('run').addEventListener('click', function () {
     $('run').disabled = true;
     api('POST', '/api/run', pretend ? { today: pretend } : {}).then(function (out) {
-      say(out.created === 0 ? 'Checked. Nobody new is due a reminder.' : 'Checked. ' + plural(out.created, 'text', 'texts') + ' queued. See the Texts tab.');
+      var bits = [];
+      if (out.created) bits.push(plural(out.created, 'message', 'messages') + ' queued');
+      if (out.calls) bits.push(plural(out.calls, 'customer', 'customers') + ' added to the To ring list');
+      say(bits.length ? 'Checked. ' + bits.join(', ') + '.' : 'Checked. Nobody new is due a reminder.');
       return load();
     }).catch(showError).then(function () { $('run').disabled = false; });
   });
@@ -388,7 +456,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   // ----- customers -----
   $('addForm').addEventListener('submit', function (event) {
     event.preventDefault();
-    var body = { name: $('aName').value, mobile: $('aMobile').value, reg: $('aReg').value, motDue: $('aDue').value };
+    var body = { name: $('aName').value, phone: $('aPhone').value, email: $('aEmail').value, reg: $('aReg').value, motDue: $('aDue').value };
     api('POST', '/api/customers', body).then(function () {
       say(body.name.trim() + ' added.');
       $('addForm').reset();
@@ -411,7 +479,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   $('settingsForm').addEventListener('submit', function (event) {
     event.preventDefault();
     var days = $('sDays').value.split(/[\s,]+/).filter(Boolean).map(Number);
-    api('POST', '/api/settings', { name: $('sName').value, phone: $('sPhone').value, reminderDays: days, template: $('sTemplate').value })
+    api('POST', '/api/settings', { name: $('sName').value, phone: $('sPhone').value, reminderDays: days, template: $('sTemplate').value, emailTemplate: $('sEmailTemplate').value, bothRule: $('sBoth').value })
       .then(function () { say('Settings saved.'); return load(); }).catch(showError);
   });
   $('resetBtn').addEventListener('click', function () {

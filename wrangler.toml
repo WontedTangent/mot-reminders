@@ -13,3 +13,7 @@ crons = ["0 6 * * *"]
 binding = "DB"
 database_name = "mot-reminders-demo"
 database_id = "f5a48a33-ec8a-42a9-b0db-b7314503703e"
+
+# Which DVLA service the lookups use: "test" or "live". The keys themselves are secrets set in the dashboard.
+[vars]
+DVLA_MODE = "live"

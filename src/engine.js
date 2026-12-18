@@ -198,6 +198,70 @@ export function smsParts(text) {
   return units <= 70 ? 1 : Math.ceil(units / 67);
 }
 
+// ---------- the weekly summary for the garage ----------
+
+// A short plain-text email telling the garage what was done for them in the last 7 days
+// and who they need to ring. `data` holds raw rows: messages (texts and emails),
+// calls (the call list) and customers.
+export function weeklySummary(garage, data, todayIso, options = {}) {
+  const testMode = options.testMode !== false;
+  const link = options.link || '';
+  const weekStart = addDays(todayIso, -6);
+
+  // One line per customer per reminder, even if they got a text and an email.
+  const reminders = new Map();
+  for (const m of data.messages || []) {
+    if (m.run_date < weekStart || m.run_date > todayIso) continue;
+    const key = [m.to_name, m.reg, m.mot_due, m.stage].join('|');
+    if (!reminders.has(key)) reminders.set(key, { ...m, channels: [] });
+    reminders.get(key).channels.push(m.channel);
+  }
+  const reminderLines = [...reminders.values()]
+    .sort((a, b) => (a.to_name < b.to_name ? -1 : a.to_name > b.to_name ? 1 : 0))
+    .map(r => {
+      const how = r.channels.includes('sms') && r.channels.includes('email') ? 'text and email' : r.channels.includes('email') ? 'email' : 'text';
+      return `- ${r.to_name}, ${formatReg(r.reg)}, MOT due ${friendlyDate(r.mot_due)} (${how})`;
+    });
+
+  const toRing = (data.calls || []).filter(c => c.status === 'to_call');
+  const ringLines = toRing.map(
+    c => `- ${c.to_name}, ${formatReg(c.reg)}, MOT due ${friendlyDate(c.mot_due)}, ${c.to_address ? formatLandline(c.to_address) : 'no number on file'}`
+  );
+
+  const dueSoon = (data.customers || []).filter(c => {
+    const days = daysUntil(c.mot_due, todayIso);
+    return days >= 0 && days <= 7;
+  }).length;
+
+  const verb = testMode ? 'prepared' : 'sent';
+  const ringText = `${toRing.length} ${toRing.length === 1 ? 'customer' : 'customers'} to ring`;
+  const quiet = reminderLines.length === 0 && toRing.length === 0;
+  const subject = quiet
+    ? `MOT reminders for ${garage.name}: nothing needed this week`
+    : `MOT reminders for ${garage.name}: ${reminderLines.length} ${verb}, ${ringText}`;
+
+  const parts = ['Hello,', `Here is what MOT Reminders did for ${garage.name} in the last 7 days.`];
+  if (quiet) {
+    parts.push('No reminders were needed this week, and there is nobody to ring.');
+  } else {
+    const heading = testMode ? 'REMINDERS PREPARED (test mode, not sent to customers)' : 'REMINDERS SENT';
+    parts.push([`${heading}: ${reminderLines.length}`, ...reminderLines].join('\n'));
+    if (toRing.length) {
+      parts.push(
+        [
+          toRing.length === 1 ? 'PLEASE RING THIS CUSTOMER' : `PLEASE RING THESE ${toRing.length} CUSTOMERS`,
+          'We have no mobile number or email for them, so we could not send a reminder.',
+          ...ringLines
+        ].join('\n')
+      );
+    }
+  }
+  parts.push(`MOTs due in the next 7 days: ${dueSoon}`);
+  parts.push(`You do not need to do anything else. To see the full list or add a customer, go to ${link}`);
+  parts.push('MOT Reminders by PurePC');
+  return { subject, body: parts.join('\n\n') };
+}
+
 // ---------- pasted customer lists ----------
 
 function splitRow(line) {

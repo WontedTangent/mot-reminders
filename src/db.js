@@ -3,7 +3,7 @@ import { DEFAULT_REMINDER_DAYS, DEFAULT_TEMPLATE, DEFAULT_EMAIL_TEMPLATE, DEFAUL
 
 export const DEMO_GARAGE = { name: 'Riverside Motors', phone: '01632 960123' };
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const TABLES = [
   `CREATE TABLE IF NOT EXISTS garages (
@@ -14,6 +14,7 @@ const TABLES = [
      template TEXT NOT NULL,
      email_template TEXT NOT NULL,
      both_rule TEXT NOT NULL DEFAULT 'both',
+     contact_email TEXT,
      created_at TEXT NOT NULL DEFAULT (datetime('now'))
    )`,
   // A customer may have a mobile (texts), an email, a landline (for the call list), or none of them.
@@ -59,10 +60,15 @@ export async function ensureSchema(db) {
   const row = await db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first();
   const version = row ? Number(row.value) : 0;
   if (version >= SCHEMA_VERSION) return;
-  // Versions before 2 only ever held the invented demo data, so the tables are rebuilt.
-  // From here on, real data may exist: later changes must migrate it, never drop it.
-  await db.batch(['messages', 'customers', 'garages'].map(table => db.prepare(`DROP TABLE IF EXISTS ${table}`)));
-  await db.batch(TABLES.map(sql => db.prepare(sql)));
+  if (version < 2) {
+    // Versions before 2 only ever held the invented demo data, so the tables are rebuilt.
+    // From version 2 on, real data may exist: changes must migrate it, never drop it.
+    await db.batch(['messages', 'customers', 'garages'].map(table => db.prepare(`DROP TABLE IF EXISTS ${table}`)));
+    await db.batch(TABLES.map(sql => db.prepare(sql)));
+  } else if (version === 2) {
+    // Version 3 adds the garage's own email address, for the weekly summary.
+    await db.prepare('ALTER TABLE garages ADD COLUMN contact_email TEXT').run();
+  }
   await db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").bind(String(SCHEMA_VERSION)).run();
 }
 
@@ -85,7 +91,7 @@ export async function seedDemo(db, todayIso) {
     garage = await firstGarage(db);
   } else {
     await db
-      .prepare('UPDATE garages SET name = ?, phone = ?, reminder_days = ?, template = ?, email_template = ?, both_rule = ? WHERE id = ?')
+      .prepare('UPDATE garages SET name = ?, phone = ?, reminder_days = ?, template = ?, email_template = ?, both_rule = ?, contact_email = NULL WHERE id = ?')
       .bind(...defaults, garage.id)
       .run();
   }
@@ -201,4 +207,14 @@ export async function saveSettings(db, garageId, s) {
     .prepare('UPDATE garages SET name = ?, phone = ?, reminder_days = ?, template = ?, email_template = ?, both_rule = ? WHERE id = ?')
     .bind(s.name, s.phone, JSON.stringify(s.reminderDays), s.template, s.emailTemplate, s.bothRule, garageId)
     .run();
+}
+
+// The details a garage can change itself: its name, booking number and where its weekly summary goes.
+export async function saveDetails(db, garageId, d) {
+  await db.prepare('UPDATE garages SET name = ?, phone = ?, contact_email = ? WHERE id = ?').bind(d.name, d.phone, d.contactEmail, garageId).run();
+}
+
+// Every text, email and call-list entry for a garage, oldest first.
+export async function allActivity(db, garageId) {
+  return (await db.prepare('SELECT * FROM messages WHERE garage_id = ? ORDER BY run_date, id').bind(garageId).all()).results;
 }

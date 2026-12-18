@@ -3,11 +3,14 @@
 // Dry run only: nothing in this file sends a text.
 import * as E from './engine.js';
 import * as D from './db.js';
-import { PAGE } from './page.js';
+import { GARAGE_PAGE, OWNER_PAGE } from './page.js';
 
 const MAX_CUSTOMERS = 2000;
 const MAX_BODY_BYTES = 200_000;
 const COOKIE = 'mot_demo';
+const OWNER_COOKIE = 'mot_owner';
+// Only the owner may run the check by hand, reset the demo, change wording or pretend the date.
+const OWNER_ONLY = new Set(['/api/run', '/api/reset', '/api/settings', '/api/summary']);
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -96,8 +99,8 @@ export async function runCheck(db, garage, todayIso) {
 
 // ---------- signing in ----------
 
-async function tokenFor(passcode) {
-  const bytes = new TextEncoder().encode(`mot-demo:${passcode}`);
+async function tokenFor(kind, passcode) {
+  const bytes = new TextEncoder().encode(`mot-${kind}:${passcode}`);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
 }
@@ -109,12 +112,35 @@ function sameText(a, b) {
   return diff === 0;
 }
 
-async function signedIn(request, env) {
-  if (!env.DEMO_PASSCODE) return true; // no passcode set (local use)
+function cookieValue(request, name) {
   const cookies = request.headers.get('cookie') || '';
-  const match = cookies.split(';').map(c => c.trim()).find(c => c.startsWith(`${COOKIE}=`));
-  if (!match) return false;
-  return sameText(match.slice(COOKIE.length + 1), await tokenFor(env.DEMO_PASSCODE));
+  const match = cookies.split(';').map(c => c.trim()).find(c => c.startsWith(`${name}=`));
+  return match ? match.slice(name.length + 1) : '';
+}
+
+// Who is asking: the owner (PurePC), a garage, or nobody.
+async function whoIs(request, env) {
+  let owner;
+  if (env.OWNER_PASSCODE) {
+    owner = sameText(cookieValue(request, OWNER_COOKIE), await tokenFor('owner', env.OWNER_PASSCODE));
+  } else {
+    owner = !env.DEMO_PASSCODE; // nothing set at all: local use, everything open
+  }
+  let garage = owner;
+  if (!garage) {
+    garage = env.DEMO_PASSCODE
+      ? sameText(cookieValue(request, COOKIE), await tokenFor('demo', env.DEMO_PASSCODE))
+      : false;
+  }
+  return { owner, garage };
+}
+
+async function login(body, expected, kind, cookieName) {
+  if (!expected) return fail(401, 'That passcode is not right.');
+  const given = String(body.passcode ?? '');
+  if (!sameText(await tokenFor(kind, given), await tokenFor(kind, expected))) return fail(401, 'That passcode is not right.');
+  const cookie = `${cookieName}=${await tokenFor(kind, expected)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
+  return json({ ok: true }, 200, { 'set-cookie': cookie });
 }
 
 // ---------- what the page shows ----------
@@ -127,12 +153,27 @@ function contactSummary(c) {
   return parts.length ? parts.join(' · ') : 'No phone or email';
 }
 
+// What has been done for this customer about their current MOT, in a form the page can put into words.
+function lastActionFor(customer, activity) {
+  const rows = activity.filter(m => m.customer_id === customer.id && m.mot_due === customer.mot_due);
+  if (rows.length === 0) return { kind: 'none' };
+  const latest = rows.reduce((a, b) => (b.run_date >= a.run_date ? b : a)).run_date;
+  const recent = rows.filter(m => m.run_date === latest);
+  const call = recent.find(m => m.channel === 'call');
+  if (call) return { kind: call.status === 'called' ? 'called' : 'call', callId: call.id, dateShown: E.friendlyDate(latest) };
+  const channels = ['sms', 'email'].filter(ch => recent.some(m => m.channel === ch));
+  return { kind: 'sent', channels, dateShown: E.friendlyDate(latest) };
+}
+
 async function stateFor(db, garage, todayIso) {
   const reminderDays = reminderDaysOf(garage);
+  const activity = await D.allActivity(db, garage.id);
   const customers = (await D.listCustomers(db, garage.id)).map(c => {
     const days = E.daysUntil(c.mot_due, todayIso);
     const reach = E.channelsFor({ ...c, opted_out: 0 }, 'both');
     return {
+      lastAction: lastActionFor(c, activity),
+      inWindow: days >= 0 && days <= Math.max(...reminderDays),
       id: c.id,
       name: c.name,
       mobile: c.mobile,
@@ -188,9 +229,11 @@ async function stateFor(db, garage, todayIso) {
     today: todayIso,
     todayShown: E.friendlyDate(todayIso),
     realToday: E.todayInLondon(),
+    testMode: true, // nothing is sent to customers yet
     garage: {
       name: garage.name,
       phone: garage.phone,
+      contactEmail: garage.contact_email || null,
       reminderDays,
       template: garage.template,
       emailTemplate: garage.email_template,
@@ -250,6 +293,17 @@ function checkSettings(body, garage) {
   return { settings: { name, phone, reminderDays: [...days].sort((a, b) => b - a), template, emailTemplate, bothRule } };
 }
 
+function checkDetails(body) {
+  const name = String(body.name ?? '').trim();
+  if (!name || name.length > 60) return { error: 'Please enter the garage name (up to 60 characters).' };
+  const phone = String(body.phone ?? '').trim();
+  if (!/^[0-9 +()-]{5,20}$/.test(phone)) return { error: 'The phone number should be digits and spaces.' };
+  const emailRaw = String(body.contactEmail ?? '').trim();
+  const contactEmail = emailRaw ? E.normaliseEmail(emailRaw) : null;
+  if (emailRaw && !contactEmail) return { error: 'That email address does not look right.' };
+  return { details: { name, phone, contactEmail } };
+}
+
 function pretendDate(value) {
   if (value === undefined || value === null || value === '') return { today: E.todayInLondon() };
   const iso = /^\d{4}-\d{2}-\d{2}$/.test(String(value)) ? E.parseDate(value) : null;
@@ -277,8 +331,8 @@ async function handle(request, env) {
   const path = url.pathname;
   const method = request.method;
 
-  if (method === 'GET' && path === '/') {
-    return new Response(PAGE, {
+  if (method === 'GET' && (path === '/' || path === '/owner')) {
+    return new Response(path === '/' ? GARAGE_PAGE : OWNER_PAGE, {
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -299,13 +353,17 @@ async function handle(request, env) {
 
   if (method === 'POST' && path === '/api/login') {
     if (!env.DEMO_PASSCODE) return json({ ok: true });
-    const given = String(body.passcode ?? '');
-    if (!sameText(await tokenFor(given), await tokenFor(env.DEMO_PASSCODE))) return fail(401, 'That passcode is not right.');
-    const cookie = `${COOKIE}=${await tokenFor(env.DEMO_PASSCODE)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
-    return json({ ok: true }, 200, { 'set-cookie': cookie });
+    return login(body, env.DEMO_PASSCODE, 'demo', COOKIE);
+  }
+  if (method === 'POST' && path === '/api/owner/login') {
+    if (!env.OWNER_PASSCODE && !env.DEMO_PASSCODE) return json({ ok: true });
+    return login(body, env.OWNER_PASSCODE, 'owner', OWNER_COOKIE);
   }
 
-  if (!(await signedIn(request, env))) return fail(401, 'Please enter the passcode.');
+  const who = await whoIs(request, env);
+  if (!who.garage) return fail(401, 'Please enter the passcode.');
+  const pretending = path === '/api/state' && url.searchParams.get('today');
+  if (!who.owner && (OWNER_ONLY.has(path) || pretending)) return fail(403, 'That is only available in the owner view.');
 
   const db = env.DB;
   const garage = await getGarage(db);
@@ -314,6 +372,30 @@ async function handle(request, env) {
     const when = pretendDate(url.searchParams.get('today'));
     if (when.error) return fail(400, when.error);
     return json(await stateFor(db, garage, when.today));
+  }
+
+  if (method === 'GET' && path === '/api/summary') {
+    const when = pretendDate(url.searchParams.get('today'));
+    if (when.error) return fail(400, when.error);
+    const activity = await D.allActivity(db, garage.id);
+    const summary = E.weeklySummary(
+      garage,
+      {
+        messages: activity.filter(m => m.channel !== 'call'),
+        calls: activity.filter(m => m.channel === 'call'),
+        customers: await D.listCustomers(db, garage.id)
+      },
+      when.today,
+      { testMode: true, link: url.origin }
+    );
+    return json({ to: garage.contact_email || null, ...summary, today: when.today });
+  }
+
+  if (method === 'POST' && path === '/api/details') {
+    const checked = checkDetails(body);
+    if (checked.error) return fail(400, checked.error);
+    await D.saveDetails(db, garage.id, checked.details);
+    return json({ ok: true });
   }
 
   if (method === 'POST' && path === '/api/run') {

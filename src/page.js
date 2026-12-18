@@ -1,13 +1,16 @@
-// MOT Reminders: the garage's page. One self-contained HTML document.
-// The script inside builds everything with textContent, never innerHTML with data.
-// (No backticks or dollar-brace inside, so it can live in this template string.)
-export const PAGE = String.raw`<!doctype html>
+// MOT Reminders: the two pages.
+//   GARAGE_PAGE  what a garage sees: one plain page, nothing technical.
+//   OWNER_PAGE   PurePC's own view: every message, the wording, and the test tools.
+// Each is one self-contained HTML document. The scripts build everything with
+// textContent, never innerHTML with data. (No backticks or dollar-brace inside,
+// so they can live in these template strings.)
+export const OWNER_PAGE = String.raw`<!doctype html>
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>MOT Reminders</title>
+<title>MOT Reminders: owner's view</title>
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.bunny.net">
 <link href="https://fonts.bunny.net/css?family=barlow:400,500,600|barlow-condensed:600,700" rel="stylesheet">
@@ -31,9 +34,8 @@ button { cursor: pointer; }
 .brand { font: 700 26px/1 var(--cond); letter-spacing: .04em; text-transform: uppercase; }
 .brand b { color: var(--plate); font-weight: 700; }
 .garage { font-weight: 500; opacity: .85; }
-.dry { background: repeating-linear-gradient(-45deg, var(--plate) 0 12px, var(--ink) 12px 24px); padding: 4px 0; }
-.dry span { display: block; max-width: 1040px; margin: 0 auto; }
-.dry b { display: inline-block; margin-left: 16px; background: var(--plate); color: var(--ink); padding: 3px 10px; font: 700 15px/1.2 var(--cond); letter-spacing: .06em; text-transform: uppercase; }
+.top a { color: var(--paper); margin-left: auto; font-size: 14px; }
+.summary { background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 12px 14px; white-space: pre-wrap; max-width: 640px; font-size: 15px; }
 
 main { max-width: 1040px; margin: 0 auto; padding: 18px 16px 60px; }
 
@@ -134,15 +136,14 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">MOT <b>Reminders</b></span><span class="garage" id="garageName"></span></div></header>
-<div class="dry"><span><b>Dry run: no texts are sent</b></span></div>
+<header class="top"><div class="top-in"><span class="brand">MOT <b>Reminders</b></span><span class="garage">Owner's view · <span id="garageName"></span> · test mode, nothing is sent</span><a href="/">Open the garage's page</a></div></header>
 
 <section class="gate" id="gate" hidden>
-  <h1>Demo passcode</h1>
-  <p class="help">Enter the passcode you were given to open the demo.</p>
+  <h1>Owner passcode</h1>
+  <p class="help">This is PurePC's own view. Garages use the main page.</p>
   <form id="gateForm">
     <label class="f">Passcode<input id="passcode" type="password" autocomplete="off" required></label>
-    <button class="btn go" type="submit">Open the demo</button>
+    <button class="btn go" type="submit">Open the owner's view</button>
   </form>
   <div class="notice bad" id="gateError" hidden></div>
 </section>
@@ -227,12 +228,17 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     <p class="help">As an email:</p>
     <div class="subject" id="previewSubject"></div>
     <div class="bubble email preview" id="previewEmail"></div>
+    <h2>Weekly email to the garage</h2>
+    <p class="help" id="summaryTo"></p>
+    <div class="subject" id="summarySubject"></div>
+    <div class="summary" id="summaryBody"></div>
+    <p class="help">Not sent yet: email sending is not switched on. This is what the garage would receive each Monday.</p>
     <h2>Demo data</h2>
     <p class="help">Puts the invented customers and the original settings back, and clears the queued texts.</p>
     <button class="btn danger" id="resetBtn" type="button">Reset demo data</button>
   </section>
 
-  <p class="foot">Demonstration only. The customers are invented, and their phone numbers and email addresses cannot reach anyone. MOT Reminders by PurePC.</p>
+  <p class="foot">Demonstration only. The customers are invented, and their phone numbers and email addresses cannot reach anyone. MOT Reminders by PurePC. Owner's view.</p>
 </main>
 
 <script>
@@ -404,6 +410,11 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
       $('gate').hidden = true;
       $('app').hidden = false;
       render();
+      return api('GET', '/api/summary' + (pretend ? '?today=' + encodeURIComponent(pretend) : ''));
+    }).then(function (summary) {
+      $('summaryTo').textContent = summary.to ? 'To: ' + summary.to : 'To: the garage has not given an email address yet.';
+      $('summarySubject').textContent = 'Subject: ' + summary.subject;
+      $('summaryBody').textContent = summary.body;
     });
   }
 
@@ -498,13 +509,359 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   // ----- passcode -----
   $('gateForm').addEventListener('submit', function (event) {
     event.preventDefault();
-    fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ passcode: $('passcode').value }) })
+    fetch('/api/owner/login', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ passcode: $('passcode').value }) })
       .then(function (res) {
         if (!res.ok) { $('gateError').textContent = 'That passcode is not right.'; $('gateError').hidden = false; return; }
         $('gateError').hidden = true;
         $('passcode').value = '';
         return load();
       }).catch(function () { $('gateError').textContent = 'Could not reach the demo. Please try again.'; $('gateError').hidden = false; });
+  });
+
+  load().catch(showError);
+})();
+</script>
+</body>
+</html>`;
+
+
+export const GARAGE_PAGE = String.raw`<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>MOT Reminders</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: #fff; color: #1a1a1a; font: 18px/1.5 Arial, Helvetica, sans-serif; }
+[hidden] { display: none !important; }
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 3px solid #1a1a1a; outline-offset: 2px; }
+header { border-bottom: 2px solid #1a1a1a; }
+.in { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+header .in { padding-top: 14px; padding-bottom: 12px; }
+header h1 { margin: 0; font-size: 22px; }
+header p { margin: 2px 0 0; color: #555; }
+main { padding-top: 16px; padding-bottom: 60px; }
+h2 { font-size: 22px; margin: 34px 0 6px; }
+p { margin: 6px 0 12px; }
+.small { color: #555; font-size: 16px; }
+.note { background: #f3f3f3; border-left: 5px solid #555; padding: 10px 12px; margin: 14px 0; }
+.msg { background: #e7f3ec; border-left: 5px solid #17603f; padding: 10px 12px; margin: 14px 0; font-weight: bold; }
+.msg.bad { background: #fbe9e6; border-left-color: #a12a17; }
+.list { border-top: 1px solid #ccc; margin-top: 8px; }
+.item { border-bottom: 1px solid #ccc; padding: 12px 0; }
+.item .name { font-weight: bold; }
+.item .reg { display: inline-block; margin-left: 8px; padding: 0 6px; border: 1px solid #1a1a1a; border-radius: 3px; font-weight: bold; letter-spacing: .04em; white-space: nowrap; }
+.item .line { margin-top: 2px; }
+.item .done { color: #17603f; font-weight: bold; }
+.item .todo { color: #a12a17; font-weight: bold; }
+.item .wait { color: #555; }
+.item .acts { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.none { padding: 12px 0; color: #555; border-bottom: 1px solid #ccc; }
+.btn { border: 2px solid #1a1a1a; background: #fff; padding: 9px 16px; border-radius: 4px; font-weight: bold; cursor: pointer; }
+.btn.main { background: #17603f; border-color: #17603f; color: #fff; }
+.btn.plain { font-weight: normal; border-width: 1px; padding: 6px 12px; font-size: 16px; }
+label { display: block; font-weight: bold; margin-top: 14px; }
+label span { display: block; font-weight: normal; color: #555; font-size: 16px; }
+input[type=text], input[type=tel], input[type=email], input[type=date], input[type=password], textarea { display: block; width: 100%; max-width: 420px; margin-top: 4px; padding: 10px; border: 2px solid #1a1a1a; border-radius: 4px; background: #fff; }
+textarea { max-width: 100%; min-height: 120px; }
+form .btn { margin-top: 16px; }
+details { margin-top: 26px; border: 1px solid #ccc; border-radius: 4px; padding: 10px 14px; }
+summary { cursor: pointer; font-weight: bold; }
+ul.errs { color: #a12a17; padding-left: 22px; }
+.foot { margin-top: 44px; padding-top: 12px; border-top: 1px solid #ccc; color: #555; font-size: 16px; }
+</style>
+</head>
+<body>
+<header><div class="in"><h1>MOT Reminders</h1><p id="garageName"></p></div></header>
+
+<main class="in">
+  <section id="gate" hidden>
+    <h2>Enter your passcode</h2>
+    <p>This is the passcode PurePC gave you.</p>
+    <form id="gateForm">
+      <label for="passcode">Passcode</label>
+      <input id="passcode" type="password" autocomplete="off" required>
+      <button class="btn main" type="submit">Continue</button>
+    </form>
+    <div class="msg bad" id="gateError" hidden></div>
+  </section>
+
+  <div id="app" hidden>
+    <p>We remind your customers when their MOT is due, so you don't have to. You only need this page to add a customer or to check the list.</p>
+    <div class="note" id="testNote" hidden>Test mode: reminders are being prepared but are not being sent to your customers yet.</div>
+    <div class="msg" id="msg" role="status" aria-live="polite" hidden></div>
+
+    <div id="ringSection" hidden>
+      <h2>Customers to ring</h2>
+      <p>We have no mobile number or email address for these customers, so we can't remind them. Please give them a ring.</p>
+      <div class="list" id="ringList"></div>
+    </div>
+
+    <h2>MOTs coming up</h2>
+    <p id="comingIntro"></p>
+    <div class="list" id="comingList"></div>
+
+    <div id="overSection" hidden>
+      <h2>MOTs that have run out</h2>
+      <p>These customers' MOTs have passed the due date. You may want to ring them.</p>
+      <div class="list" id="overList"></div>
+    </div>
+
+    <h2>Add a customer</h2>
+    <p>Add anyone whose MOT you would like us to remind them about.</p>
+    <form id="addForm">
+      <label for="aName">Customer's name</label>
+      <input id="aName" type="text" required maxlength="80" autocomplete="off">
+      <label for="aPhone">Phone number <span>A mobile if you have one. Leave empty if you don't know it.</span></label>
+      <input id="aPhone" type="tel" autocomplete="off">
+      <label for="aEmail">Email address <span>Leave empty if you don't know it.</span></label>
+      <input id="aEmail" type="email" autocomplete="off">
+      <label for="aReg">Registration number</label>
+      <input id="aReg" type="text" required maxlength="8" autocomplete="off" style="text-transform:uppercase;max-width:200px">
+      <label for="aDue">Date the MOT runs out</label>
+      <input id="aDue" type="date" required style="max-width:220px">
+      <button class="btn main" type="submit">Add customer</button>
+    </form>
+
+    <details>
+      <summary>Add several customers at once</summary>
+      <p>Put one customer on each line, like this: name, phone, email, registration, date the MOT runs out. Leave phone or email empty if you don't have it. You can also copy and paste from a spreadsheet.</p>
+      <label for="importText">Customers</label>
+      <textarea id="importText" placeholder="Ann Bell, 07700 900999, ann@example.com, AB12 CDE, 01/06/2027"></textarea>
+      <button class="btn" id="importBtn" type="button" style="margin-top:12px">Add these customers</button>
+      <ul class="errs" id="importErrors" hidden></ul>
+    </details>
+
+    <details id="allDetails">
+      <summary id="allSummary">All your customers</summary>
+      <div class="list" id="allList"></div>
+    </details>
+
+    <h2>Your details</h2>
+    <p>Your garage's name and phone number appear in the reminders we send.</p>
+    <form id="detailsForm">
+      <label for="dName">Garage name</label>
+      <input id="dName" type="text" required maxlength="60">
+      <label for="dPhone">Phone number for customers to book</label>
+      <input id="dPhone" type="tel" required maxlength="20">
+      <label for="dEmail">Your email address <span>Once a week we will email you what we sent and who needs a phone call.</span></label>
+      <input id="dEmail" type="email">
+      <button class="btn main" type="submit">Save</button>
+    </form>
+
+    <p class="foot">Need help? Email stephen@purepc.co.uk. MOT Reminders is run by PurePC.</p>
+  </div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var state = null;
+  var armed = null;
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = text;
+    return node;
+  }
+
+  function say(text, bad) {
+    var box = $('msg');
+    box.textContent = text;
+    box.className = bad ? 'msg bad' : 'msg';
+    box.hidden = !text;
+    if (text) box.scrollIntoView({ block: 'nearest' });
+  }
+
+  function api(method, path, body) {
+    var init = { method: method, headers: {}, credentials: 'same-origin' };
+    if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
+    return fetch(path, init).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (res.status === 401) { $('app').hidden = true; $('gate').hidden = false; throw new Error('signin'); }
+        if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
+        return data;
+      });
+    });
+  }
+
+  function showError(error) { if (error.message !== 'signin') say(error.message, true); }
+
+  function whenText(c) {
+    if (c.days < 0) return 'MOT ran out on ' + c.dueShown + ' (' + (-c.days) + (c.days === -1 ? ' day ago)' : ' days ago)');
+    if (c.days === 0) return 'MOT runs out today';
+    return 'MOT runs out on ' + c.dueShown + ' (in ' + c.days + (c.days === 1 ? ' day)' : ' days)');
+  }
+
+  // What we have done for this customer, in plain words.
+  function doneText(c) {
+    var a = c.lastAction;
+    var verb = state.testMode ? ' prepared on ' : ' sent on ';
+    if (c.opted_out) return ['wait', 'They asked not to be reminded.'];
+    if (a.kind === 'sent') {
+      var what = a.channels.length === 2 ? 'Text and email' : a.channels[0] === 'email' ? 'Email' : 'Text';
+      return ['done', what + verb + a.dateShown + '.'];
+    }
+    if (a.kind === 'call') return ['todo', 'Needs a phone call. We have no mobile number or email for them.'];
+    if (a.kind === 'called') return ['done', 'You have rung them.'];
+    if (c.reach === 'call') return ['wait', 'We have no mobile number or email, so we will ask you to ring them.'];
+    return ['wait', 'We will remind them tonight.'];
+  }
+
+  function item(c) {
+    var row = el('div', 'item');
+    var top = el('div');
+    top.appendChild(el('span', 'name', c.name));
+    top.appendChild(el('span', 'reg', c.regShown));
+    row.appendChild(top);
+    row.appendChild(el('div', 'line', whenText(c)));
+    return row;
+  }
+
+  function fill(box, rows, emptyText) {
+    box.textContent = '';
+    if (!rows.length && emptyText) box.appendChild(el('div', 'none', emptyText));
+    rows.forEach(function (r) { box.appendChild(r); });
+  }
+
+  function twoStep(button, label, confirmLabel, action) {
+    button.addEventListener('click', function () {
+      if (armed !== button) {
+        armed = button;
+        button.textContent = confirmLabel;
+        setTimeout(function () { if (armed === button) { armed = null; button.textContent = label; } }, 4000);
+        return;
+      }
+      armed = null;
+      action();
+    });
+  }
+
+  function render() {
+    var days = Math.max.apply(null, state.garage.reminderDays);
+    $('garageName').textContent = state.garage.name;
+    $('testNote').hidden = !state.testMode;
+    $('comingIntro').textContent = 'Customers whose MOT runs out in the next ' + days + ' days, and what we have done.';
+
+    // Customers to ring
+    var toRing = state.calls.filter(function (c) { return c.status === 'to_call'; });
+    $('ringSection').hidden = toRing.length === 0;
+    fill($('ringList'), toRing.map(function (c) {
+      var row = item({ name: c.to_name, regShown: c.regShown, days: c.days, dueShown: c.dueShown });
+      row.appendChild(el('div', 'line todo', c.phoneShown ? 'Ring ' + c.phoneShown : 'We have no phone number for them.'));
+      var acts = el('div', 'acts');
+      var done = el('button', 'btn', 'I have rung them');
+      done.type = 'button';
+      done.addEventListener('click', function () {
+        api('POST', '/api/calls/' + c.id, { done: true }).then(function () { say('Thank you. ' + c.to_name + ' is ticked off.'); return load(); }).catch(showError);
+      });
+      acts.appendChild(done);
+      row.appendChild(acts);
+      return row;
+    }));
+
+    // Coming up
+    var coming = state.customers.filter(function (c) { return c.inWindow; });
+    fill($('comingList'), coming.map(function (c) {
+      var row = item(c);
+      var d = doneText(c);
+      row.appendChild(el('div', 'line ' + d[0], d[1]));
+      return row;
+    }), 'Nobody is due in the next ' + days + ' days.');
+
+    // Run out
+    var over = state.customers.filter(function (c) { return c.days < 0; });
+    $('overSection').hidden = over.length === 0;
+    fill($('overList'), over.map(function (c) {
+      var row = item(c);
+      row.appendChild(el('div', 'line', c.contact));
+      return row;
+    }));
+
+    // Everyone
+    $('allSummary').textContent = 'All your customers (' + state.customers.length + ')';
+    fill($('allList'), state.customers.map(function (c) {
+      var row = item(c);
+      row.appendChild(el('div', 'line small', c.contact + (c.opted_out ? '. Reminders are switched off for this customer.' : '')));
+      var acts = el('div', 'acts');
+      var stop = el('button', 'btn plain', c.opted_out ? 'Start reminding them again' : 'Stop reminding them');
+      stop.type = 'button';
+      stop.addEventListener('click', function () {
+        api('POST', '/api/customers/' + c.id, { optedOut: !c.opted_out }).then(function () {
+          say(c.opted_out ? 'We will remind ' + c.name + ' again.' : 'We will not remind ' + c.name + ' any more.');
+          return load();
+        }).catch(showError);
+      });
+      var remove = el('button', 'btn plain', 'Remove');
+      remove.type = 'button';
+      twoStep(remove, 'Remove', 'Press again to remove', function () {
+        api('DELETE', '/api/customers/' + c.id).then(function () { say(c.name + ' has been removed.'); return load(); }).catch(showError);
+      });
+      acts.appendChild(stop);
+      acts.appendChild(remove);
+      row.appendChild(acts);
+      return row;
+    }), 'You have not added any customers yet.');
+
+    if (document.activeElement !== $('dName')) $('dName').value = state.garage.name;
+    if (document.activeElement !== $('dPhone')) $('dPhone').value = state.garage.phone;
+    if (document.activeElement !== $('dEmail')) $('dEmail').value = state.garage.contactEmail || '';
+  }
+
+  function load() {
+    return api('GET', '/api/state').then(function (data) {
+      state = data;
+      $('gate').hidden = true;
+      $('app').hidden = false;
+      render();
+    });
+  }
+
+  $('addForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var body = { name: $('aName').value, phone: $('aPhone').value, email: $('aEmail').value, reg: $('aReg').value, motDue: $('aDue').value };
+    api('POST', '/api/customers', body).then(function () {
+      say(body.name.trim() + ' has been added. We will remind them when their MOT is due.');
+      $('addForm').reset();
+      return load();
+    }).catch(showError);
+  });
+
+  $('importBtn').addEventListener('click', function () {
+    api('POST', '/api/customers/import', { text: $('importText').value }).then(function (out) {
+      var list = $('importErrors');
+      list.textContent = '';
+      out.errors.forEach(function (e) { list.appendChild(el('li', '', (e.line ? 'Line ' + e.line + ': ' : '') + e.problem)); });
+      list.hidden = out.errors.length === 0;
+      var added = out.imported + (out.imported === 1 ? ' customer added' : ' customers added');
+      say(out.errors.length ? added + '. Some lines could not be added. See below.' : added + '.', out.imported === 0 && out.errors.length > 0);
+      if (out.errors.length === 0) $('importText').value = '';
+      return load();
+    }).catch(showError);
+  });
+
+  $('detailsForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    api('POST', '/api/details', { name: $('dName').value, phone: $('dPhone').value, contactEmail: $('dEmail').value })
+      .then(function () { say('Your details have been saved.'); return load(); }).catch(showError);
+  });
+
+  $('gateForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ passcode: $('passcode').value }) })
+      .then(function (res) {
+        if (!res.ok) { $('gateError').textContent = 'That passcode is not right. Please check it and try again.'; $('gateError').hidden = false; return; }
+        $('gateError').hidden = true;
+        $('passcode').value = '';
+        return load();
+      }).catch(function () { $('gateError').textContent = 'We could not reach MOT Reminders. Please try again.'; $('gateError').hidden = false; });
   });
 
   load().catch(showError);

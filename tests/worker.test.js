@@ -369,3 +369,127 @@ test('a database left by the first version of the demo is upgraded on first use'
   assert.equal(json.customers.length, 16);
   assert.equal((await call('POST', '/api/run', {})).json.created, 8);
 });
+
+// ---------- the plain garage page, the owner's view, and who may do what ----------
+
+import { friendlyDate } from '../src/engine.js';
+
+async function signIn(call, path, passcode) {
+  const res = await call('POST', path, { passcode });
+  return res.status === 200 ? res.headers.get('set-cookie').split(';')[0] : null;
+}
+
+test('the garage page is plain and has no test tools; the owner page has them', async () => {
+  const { call } = app();
+  const garagePage = await call('GET', '/');
+  assert.match(garagePage.text, /MOTs coming up/);
+  assert.equal(/Pretend today|Reset demo data|Run tonight/.test(garagePage.text), false);
+  const ownerPage = await call('GET', '/owner');
+  assert.equal(ownerPage.status, 200);
+  assert.match(ownerPage.text, /Pretend today/);
+  assert.match(ownerPage.text, /Owner/);
+});
+
+test('each customer shows what has been done for them', async () => {
+  const { call } = app();
+  let { json } = await call('GET', '/api/state');
+  assert.equal(json.testMode, true);
+  assert.deepEqual([byName(json, 'Priya Shah').lastAction.kind, byName(json, 'Priya Shah').inWindow], ['none', true]);
+  assert.equal(byName(json, 'Marek Nowak').inWindow, false);
+  await call('POST', '/api/run', {});
+  ({ json } = await call('GET', '/api/state'));
+  assert.deepEqual(byName(json, 'Priya Shah').lastAction, { kind: 'sent', channels: ['sms'], dateShown: friendlyDate(TODAY) });
+  assert.deepEqual(byName(json, 'Dev Patel').lastAction.channels, ['sms', 'email']);
+  assert.deepEqual(byName(json, 'Rachel Okonkwo').lastAction.channels, ['email']);
+  const brian = byName(json, 'Brian Holt').lastAction;
+  assert.equal(brian.kind, 'call');
+  assert.equal(byName(json, 'Marek Nowak').lastAction.kind, 'none');
+  await call('POST', `/api/calls/${brian.callId}`, { done: true });
+  ({ json } = await call('GET', '/api/state'));
+  assert.equal(byName(json, 'Brian Holt').lastAction.kind, 'called');
+});
+
+test('the garage can save its own details', async () => {
+  const { call } = app();
+  const res = await call('POST', '/api/details', { name: 'Bridge Street Garage', phone: '01632 960777', contactEmail: ' Boss@Example.com ' });
+  assert.equal(res.status, 200);
+  let { json } = await call('GET', '/api/state');
+  assert.deepEqual([json.garage.name, json.garage.phone, json.garage.contactEmail], ['Bridge Street Garage', '01632 960777', 'boss@example.com']);
+  assert.deepEqual(json.garage.reminderDays, [30, 7], 'other settings untouched');
+  assert.equal((await call('POST', '/api/details', { name: 'B', phone: '01632 960777', contactEmail: 'not-an-email' })).status, 400);
+  assert.equal((await call('POST', '/api/details', { name: '', phone: '01632 960777' })).status, 400);
+  assert.equal((await call('POST', '/api/details', { name: 'B', phone: '01632 960777', contactEmail: '' })).status, 200);
+  ({ json } = await call('GET', '/api/state'));
+  assert.equal(json.garage.contactEmail, null);
+});
+
+test('the weekly summary is available in the owner view', async () => {
+  const { call } = app();
+  await call('POST', '/api/run', {});
+  let res = await call('GET', '/api/summary');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.to, null);
+  assert.match(res.json.subject, /^MOT reminders for Riverside Motors: 7 prepared, 2 customers to ring$/);
+  assert.match(res.json.body, /PLEASE RING THESE 2 CUSTOMERS/);
+  assert.match(res.json.body, /go to https:\/\/demo\.test\n/);
+  await call('POST', '/api/details', { name: 'Riverside Motors', phone: '01632 960123', contactEmail: 'boss@example.com' });
+  res = await call('GET', '/api/summary');
+  assert.equal(res.json.to, 'boss@example.com');
+});
+
+test('with both passcodes set, a garage cannot use the owner tools', async () => {
+  const { call } = app({ DEMO_PASSCODE: 'garage-1', OWNER_PASSCODE: 'owner-2' });
+  const cookie = await signIn(call, '/api/login', 'garage-1');
+  assert.ok(cookie);
+  assert.equal((await call('GET', '/api/state', undefined, { cookie })).status, 200);
+  assert.equal((await call('POST', '/api/customers', { name: 'Ann', reg: 'AB12 CDE', motDue: '01/06/2027' }, { cookie })).status, 200);
+  for (const [method, path, body] of [
+    ['POST', '/api/run', {}], ['POST', '/api/reset', {}], ['GET', '/api/summary', undefined],
+    ['POST', '/api/settings', { name: 'x', phone: '01632 960777', reminderDays: [7], template: 'x' }],
+    ['GET', '/api/state?today=2027-01-01', undefined]
+  ]) {
+    assert.equal((await call(method, path, body, { cookie })).status, 403, path);
+  }
+  assert.equal(await signIn(call, '/api/owner/login', 'garage-1'), null, 'the garage passcode does not open the owner view');
+  assert.equal(await signIn(call, '/api/login', 'owner-2'), null, 'and the owner passcode is not the garage one');
+});
+
+test('the owner can use everything', async () => {
+  const { call } = app({ DEMO_PASSCODE: 'garage-1', OWNER_PASSCODE: 'owner-2' });
+  assert.equal((await call('POST', '/api/owner/login', { passcode: 'nope' })).status, 401);
+  const cookie = await signIn(call, '/api/owner/login', 'owner-2');
+  assert.ok(cookie);
+  assert.match(cookie, /^mot_owner=/);
+  assert.equal(cookie.includes('owner-2'), false);
+  assert.equal((await call('POST', '/api/run', {}, { cookie })).status, 200);
+  assert.equal((await call('GET', '/api/state?today=2027-01-01', undefined, { cookie })).status, 200);
+  assert.equal((await call('GET', '/api/summary', undefined, { cookie })).status, 200);
+  assert.equal((await call('POST', '/api/reset', {}, { cookie })).status, 200);
+});
+
+test('with only the garage passcode set, the owner tools stay shut', async () => {
+  const { call } = app({ DEMO_PASSCODE: 'garage-1' });
+  const cookie = await signIn(call, '/api/login', 'garage-1');
+  assert.equal((await call('POST', '/api/run', {}, { cookie })).status, 403);
+  assert.equal((await call('POST', '/api/owner/login', { passcode: 'garage-1' })).status, 401);
+});
+
+test('a version 2 database keeps its customers when upgraded', async () => {
+  const { env, call } = app();
+  const db = env.DB;
+  await db.exec("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  await db.exec("INSERT INTO meta (key, value) VALUES ('schema_version', '2')");
+  await db.exec("CREATE TABLE garages (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT NOT NULL, reminder_days TEXT NOT NULL, template TEXT NOT NULL, email_template TEXT NOT NULL, both_rule TEXT NOT NULL DEFAULT 'both', created_at TEXT NOT NULL DEFAULT (datetime('now')))");
+  await db.exec("CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, garage_id INTEGER NOT NULL REFERENCES garages(id), name TEXT NOT NULL, mobile TEXT, landline TEXT, email TEXT, reg TEXT NOT NULL, mot_due TEXT NOT NULL, opted_out INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
+  await db.exec("CREATE UNIQUE INDEX customers_garage_reg ON customers (garage_id, reg)");
+  await db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, garage_id INTEGER NOT NULL, customer_id INTEGER NOT NULL, channel TEXT NOT NULL, stage INTEGER NOT NULL, mot_due TEXT NOT NULL, to_name TEXT NOT NULL, to_address TEXT NOT NULL, reg TEXT NOT NULL, subject TEXT, body TEXT NOT NULL, parts INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, run_date TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
+  await db.exec("CREATE UNIQUE INDEX messages_once ON messages (customer_id, stage, mot_due, channel)");
+  await db.exec("INSERT INTO garages (name, phone, reminder_days, template, email_template) VALUES ('Kept Garage', '01632 960000', '[30,7]', 'x', 'y')");
+  await db.exec("INSERT INTO customers (garage_id, name, mobile, reg, mot_due) VALUES (1, 'Kept Customer', '+447700900001', 'KE11PTT', '2027-06-01')");
+  const { status, json } = await call('GET', '/api/state');
+  assert.equal(status, 200);
+  assert.equal(json.garage.name, 'Kept Garage');
+  assert.deepEqual(json.customers.map(c => c.name), ['Kept Customer']);
+  assert.equal(json.garage.contactEmail, null);
+  assert.equal((await call('POST', '/api/details', { name: 'Kept Garage', phone: '01632 960000', contactEmail: 'k@example.com' })).status, 200);
+});

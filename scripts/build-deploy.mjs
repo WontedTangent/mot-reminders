@@ -4,21 +4,27 @@
 import { build, transformSync } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync, readFileSync, rmSync, cpSync } from 'node:fs';
-import { PAGE } from '../src/page.js';
+import { GARAGE_PAGE, OWNER_PAGE } from '../src/page.js';
 
-const css = /<style>([\s\S]*?)<\/style>/.exec(PAGE)[1];
-const js = /<script>([\s\S]*?)<\/script>/.exec(PAGE)[1];
-const minCss = transformSync(css, { loader: 'css', minify: true }).code.trim();
-const minJs = transformSync(js, { loader: 'js', minify: true, target: 'es2019' }).code.trim();
-const html = PAGE
-  .replace(/<style>[\s\S]*?<\/style>/, () => `<style>${minCss}</style>`)
-  .replace(/<script>[\s\S]*?<\/script>/, () => `<script>${minJs}</script>`)
-  .replace(/>\s+</g, '><')
-  .replace(/\n\s*/g, ' ');
+// Shrink a page: minify its CSS and script, and drop the whitespace between tags.
+function shrink(page) {
+  const css = /<style>([\s\S]*?)<\/style>/.exec(page)[1];
+  const js = /<script>([\s\S]*?)<\/script>/.exec(page)[1];
+  const minCss = transformSync(css, { loader: 'css', minify: true }).code.trim();
+  const minJs = transformSync(js, { loader: 'js', minify: true, target: 'es2019' }).code.trim();
+  return page
+    .replace(/<style>[\s\S]*?<\/style>/, () => `<style>${minCss}</style>`)
+    .replace(/<script>[\s\S]*?<\/script>/, () => `<script>${minJs}</script>`)
+    .replace(/>\s+</g, '><')
+    .replace(/\n\s*/g, ' ');
+}
 
 rmSync('.build', { recursive: true, force: true });
 cpSync('src', '.build', { recursive: true });
-writeFileSync('.build/page.js', `export const PAGE = ${JSON.stringify(html)};\n`);
+writeFileSync(
+  '.build/page.js',
+  `export const GARAGE_PAGE = ${JSON.stringify(shrink(GARAGE_PAGE))};\nexport const OWNER_PAGE = ${JSON.stringify(shrink(OWNER_PAGE))};\n`
+);
 
 mkdirSync('dist', { recursive: true });
 await build({

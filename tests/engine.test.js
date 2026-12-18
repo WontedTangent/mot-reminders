@@ -95,3 +95,8 @@ test('smsParts counts how many texts a message takes', () => {
   assert.equal(E.smsParts('😀' + 'a'.repeat(70)), 2);
 });
 
+
+test('a full date includes the year', async () => {
+  const { fullDate } = await import('../src/engine.js');
+  assert.equal(fullDate('2027-12-18'), 'Sat 18 Dec 2027');
+});

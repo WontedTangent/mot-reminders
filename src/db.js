@@ -3,7 +3,7 @@ import { DEFAULT_REMINDER_DAYS, DEFAULT_TEMPLATE, DEFAULT_EMAIL_TEMPLATE, DEFAUL
 
 export const DEMO_GARAGE = { name: 'Riverside Motors', phone: '01632 960123' };
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const TABLES = [
   `CREATE TABLE IF NOT EXISTS garages (
@@ -28,6 +28,7 @@ const TABLES = [
      reg TEXT NOT NULL,
      mot_due TEXT NOT NULL,
      opted_out INTEGER NOT NULL DEFAULT 0,
+     dvla_checked TEXT,
      created_at TEXT NOT NULL DEFAULT (datetime('now'))
    )`,
   // One row per car per garage: adding the same registration again updates it.
@@ -65,9 +66,11 @@ export async function ensureSchema(db) {
     // From version 2 on, real data may exist: changes must migrate it, never drop it.
     await db.batch(['messages', 'customers', 'garages'].map(table => db.prepare(`DROP TABLE IF EXISTS ${table}`)));
     await db.batch(TABLES.map(sql => db.prepare(sql)));
-  } else if (version === 2) {
+  } else {
     // Version 3 adds the garage's own email address, for the weekly summary.
-    await db.prepare('ALTER TABLE garages ADD COLUMN contact_email TEXT').run();
+    if (version === 2) await db.prepare('ALTER TABLE garages ADD COLUMN contact_email TEXT').run();
+    // Version 4 adds the day each car was last checked with DVLA.
+    await db.prepare('ALTER TABLE customers ADD COLUMN dvla_checked TEXT').run();
   }
   await db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").bind(String(SCHEMA_VERSION)).run();
 }
@@ -121,11 +124,12 @@ export async function countCustomers(db, garageId) {
 export function upsertCustomerStatement(db, garageId, c) {
   return db
     .prepare(
-      `INSERT INTO customers (garage_id, name, mobile, landline, email, reg, mot_due) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO customers (garage_id, name, mobile, landline, email, reg, mot_due, dvla_checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (garage_id, reg) DO UPDATE SET
-         name = excluded.name, mobile = excluded.mobile, landline = excluded.landline, email = excluded.email, mot_due = excluded.mot_due`
+         name = excluded.name, mobile = excluded.mobile, landline = excluded.landline, email = excluded.email,
+         mot_due = excluded.mot_due, dvla_checked = excluded.dvla_checked`
     )
-    .bind(garageId, c.name, c.mobile, c.landline, c.email, c.reg, c.mot_due);
+    .bind(garageId, c.name, c.mobile, c.landline, c.email, c.reg, c.mot_due, c.dvla_checked ?? null);
 }
 
 export async function getCustomer(db, garageId, id) {
@@ -139,6 +143,13 @@ export async function updateCustomer(db, garageId, id, fields) {
   if (fields.mot_due !== undefined) { sets.push('mot_due = ?'); args.push(fields.mot_due); }
   if (sets.length === 0) return;
   await db.prepare(`UPDATE customers SET ${sets.join(', ')} WHERE garage_id = ? AND id = ?`).bind(...args, garageId, id).run();
+}
+
+// Records that DVLA was asked about this car today and, when DVLA holds a different date, the new date.
+export function dvlaCheckedStatement(db, garageId, id, todayIso, motDue) {
+  return motDue
+    ? db.prepare('UPDATE customers SET dvla_checked = ?, mot_due = ? WHERE garage_id = ? AND id = ?').bind(todayIso, motDue, garageId, id)
+    : db.prepare('UPDATE customers SET dvla_checked = ? WHERE garage_id = ? AND id = ?').bind(todayIso, garageId, id);
 }
 
 export async function deleteCustomer(db, garageId, id) {

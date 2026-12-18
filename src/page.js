@@ -376,6 +376,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     var g = state.garage;
     var days = g.reminderDays.slice().sort(function (a, b) { return a - b; });
     $('garageName').textContent = g.name;
+    $('aDue').required = !state.canLookUp;
     $('nNow').textContent = state.counts.dueNow;
     $('nSoon').textContent = state.counts.dueSoon;
     $('nOver').textContent = state.counts.overdue;
@@ -459,6 +460,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
       var bits = [];
       if (out.created) bits.push(plural(out.created, 'message', 'messages') + ' queued');
       if (out.calls) bits.push(plural(out.calls, 'customer', 'customers') + ' added to the To ring list');
+      if (out.datesChecked) bits.push(plural(out.datesChecked, 'car', 'cars') + ' checked with DVLA, ' + plural(out.datesUpdated, 'date', 'dates') + ' changed');
       say(bits.length ? 'Checked. ' + bits.join(', ') + '.' : 'Checked. Nobody new is due a reminder.');
       return load();
     }).catch(showError).then(function () { $('run').disabled = false; });
@@ -623,7 +625,7 @@ ul.errs { color: #a12a17; padding-left: 22px; }
       <input id="aEmail" type="email" autocomplete="off">
       <label for="aReg">Registration number</label>
       <input id="aReg" type="text" required maxlength="8" autocomplete="off" style="text-transform:uppercase;max-width:200px">
-      <label for="aDue">Date the MOT runs out</label>
+      <label for="aDue">Date the MOT runs out <span id="aDueHint"></span></label>
       <input id="aDue" type="date" required style="max-width:220px">
       <button class="btn main" type="submit">Add customer</button>
     </form>
@@ -748,6 +750,8 @@ ul.errs { color: #a12a17; padding-left: 22px; }
     var days = Math.max.apply(null, state.garage.reminderDays);
     $('garageName').textContent = state.garage.name;
     $('testNote').hidden = !state.testMode;
+    $('aDue').required = !state.canLookUp;
+    $('aDueHint').textContent = state.canLookUp ? 'Leave empty and we will look it up from the registration.' : '';
     $('comingIntro').textContent = 'Customers whose MOT runs out in the next ' + days + ' days, and what we have done.';
 
     // Customers to ring
@@ -827,8 +831,10 @@ ul.errs { color: #a12a17; padding-left: 22px; }
   $('addForm').addEventListener('submit', function (event) {
     event.preventDefault();
     var body = { name: $('aName').value, phone: $('aPhone').value, email: $('aEmail').value, reg: $('aReg').value, motDue: $('aDue').value };
-    api('POST', '/api/customers', body).then(function () {
-      say(body.name.trim() + ' has been added. We will remind them when their MOT is due.');
+    api('POST', '/api/customers', body).then(function (out) {
+      say(out.lookedUp
+        ? body.name.trim() + ' has been added. DVLA says their MOT runs out on ' + out.dueShown + '. We will remind them when it is due.'
+        : body.name.trim() + ' has been added. We will remind them when their MOT is due.');
       $('addForm').reset();
       return load();
     }).catch(showError);

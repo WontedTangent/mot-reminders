@@ -6,7 +6,9 @@ import { makeD1 } from './d1.js';
 
 const port = Number(process.env.PORT || 8787);
 const env = { DB: makeD1(process.env.DB_FILE || ':memory:') };
-if (process.env.DEMO_PASSCODE) env.DEMO_PASSCODE = process.env.DEMO_PASSCODE;
+for (const name of ['DEMO_PASSCODE', 'OWNER_PASSCODE', 'DVLA_TEST_KEY', 'DVLA_API_KEY', 'DVLA_MODE']) {
+  if (process.env[name]) env[name] = process.env[name];
+}
 
 http
   .createServer(async (req, res) => {

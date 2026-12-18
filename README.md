@@ -36,3 +36,25 @@ The tables and the demo garage are created the first time the page is opened. Th
 - Address: https://mot.purepc.co.uk (passcode needed; set as the `DEMO_PASSCODE` secret on the Worker)
 - Cloudflare Worker: `mot-reminders-demo`. Database (D1): `mot-reminders-demo`. Nightly check: 06:00 UTC.
 - Deployed 17 December 2026 from `dist/worker.min.js` (built by `node scripts/build-deploy.mjs`).
+
+## MOT dates from DVLA
+
+With a DVLA Vehicle Enquiry Service key set, a garage can add a customer with only the
+registration: the MOT date is fetched from DVLA. Each night, before reminders are worked out,
+the check asks DVLA about two kinds of car and takes DVLA's date where it differs:
+
+- a car about to be reminded, so nobody is reminded about an MOT that is already done;
+- a car whose MOT ran out in the last 60 days, at most once a week, to pick up its new date.
+
+At most 40 cars are asked about per night (15 when the check is run by hand), with a pause
+between them, to stay inside DVLA's limit of 2 requests a second and the Worker's own limits.
+
+Settings on the Worker:
+
+- `DVLA_TEST_KEY` (secret): key for DVLA's test service. It only knows DVLA's test registrations.
+- `DVLA_API_KEY` (secret): key for the live service.
+- `DVLA_MODE` (plain text): `test` (the default) or `live`.
+
+The keys are entered in the Cloudflare dashboard and are never in this repository. Uploads
+inherit the existing secrets (`bindings_inherit=strict`) rather than sending them again.
+The owner can check a single registration with `POST /api/lookup {"reg": "AA19MOT"}`.

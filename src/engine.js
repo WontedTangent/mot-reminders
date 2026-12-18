@@ -106,6 +106,11 @@ export function friendlyDate(iso) {
   return `${WEEKDAYS[date.getUTCDay()]} ${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`;
 }
 
+// "Sat 18 Dec 2027": for dates that may be many months away, where the year matters.
+export function fullDate(iso) {
+  return `${friendlyDate(iso)} ${iso.slice(0, 4)}`;
+}
+
 // ---------- where a customer stands ----------
 
 export function statusFor(days, reminderDays = DEFAULT_REMINDER_DAYS) {
@@ -158,6 +163,21 @@ function fillIn(template, customer, garage, days) {
     days: String(days)
   };
   return String(template).replace(/\{(\w+)\}/g, (whole, key) => (key in values ? values[key] : whole));
+}
+
+// Is this car worth asking DVLA about tonight? Lookups are limited, so only two kinds are:
+// a car about to be reminded (so nobody is reminded about an MOT already done), and a car whose
+// MOT ran out in the last 60 days (to pick up its new date once it has passed), at most weekly.
+export const DVLA_RUN_OUT_DAYS = 60;
+export const DVLA_RECHECK_DAYS = 7;
+export function dueForDvlaCheck(customer, todayIso, hasReminderTonight) {
+  if (customer.opted_out) return false;
+  if (customer.dvla_checked === todayIso) return false;
+  if (hasReminderTonight) return true;
+  const days = daysUntil(customer.mot_due, todayIso);
+  if (days >= 0 || days < -DVLA_RUN_OUT_DAYS) return false;
+  if (!customer.dvla_checked || customer.dvla_checked <= customer.mot_due) return true;
+  return daysUntil(todayIso, customer.dvla_checked) >= DVLA_RECHECK_DAYS;
 }
 
 export function renderMessage(template, customer, garage, days) {

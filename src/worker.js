@@ -1,16 +1,22 @@
 // MOT Reminders: the Cloudflare Worker.
 // fetch() serves the garage's page and its JSON API; scheduled() is the nightly check.
-// Dry run only: nothing in this file sends a text.
+// Dry run only: nothing in this file sends a text. The only outside service it calls is DVLA.
 import * as E from './engine.js';
 import * as D from './db.js';
 import { GARAGE_PAGE, OWNER_PAGE } from './page.js';
+import { dvlaConfig, lookupVehicle } from './dvla.js';
 
 const MAX_CUSTOMERS = 2000;
 const MAX_BODY_BYTES = 200_000;
 const COOKIE = 'mot_demo';
 const OWNER_COOKIE = 'mot_owner';
 // Only the owner may run the check by hand, reset the demo, change wording or pretend the date.
-const OWNER_ONLY = new Set(['/api/run', '/api/reset', '/api/settings', '/api/summary']);
+const OWNER_ONLY = new Set(['/api/run', '/api/reset', '/api/settings', '/api/summary', '/api/lookup']);
+// DVLA lookups in one night across all garages, and in one check run by hand. A Worker may make
+// only so many outside calls in one go, and DVLA allows 2 a second, hence the pause between them.
+const DVLA_NIGHTLY_LOOKUPS = 40;
+const DVLA_MANUAL_LOOKUPS = 15;
+const DVLA_GAP_MS = 550;
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), {
@@ -40,15 +46,56 @@ function reminderDaysOf(garage) {
 
 // ---------- the nightly check ----------
 
-export async function runCheck(db, garage, todayIso) {
-  const reminderDays = reminderDaysOf(garage);
-  const customers = await D.listCustomers(db, garage.id);
-  const sent = await D.sentStages(db, garage.id);
+async function sentByCustomerFor(db, garageId) {
   const sentByCustomer = new Map();
-  for (const m of sent) {
+  for (const m of await D.sentStages(db, garageId)) {
     if (!sentByCustomer.has(m.customer_id)) sentByCustomer.set(m.customer_id, []);
     sentByCustomer.get(m.customer_id).push(m);
   }
+  return sentByCustomer;
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const gapOf = env => (env.DVLA_GAP_MS === undefined ? DVLA_GAP_MS : Number(env.DVLA_GAP_MS) || 0);
+
+// Before the reminders are worked out, ask DVLA about the cars that matter tonight and take its
+// MOT date where it differs. `budget` ({ left, used }) is shared across garages in one run.
+export async function refreshDates(db, garage, todayIso, config, budget, gapMs) {
+  const out = { datesChecked: 0, datesUpdated: 0 };
+  if (!config || budget.left <= 0) return out;
+  const reminderDays = reminderDaysOf(garage);
+  const sentByCustomer = await sentByCustomerFor(db, garage.id);
+  const aboutToRemind = [];
+  const runOut = [];
+  for (const customer of await D.listCustomers(db, garage.id)) {
+    const reminding = E.pickReminders(customer, todayIso, reminderDays, sentByCustomer.get(customer.id) || [], garage.both_rule).length > 0;
+    if (E.dueForDvlaCheck(customer, todayIso, reminding)) (reminding ? aboutToRemind : runOut).push(customer);
+  }
+  const statements = [];
+  for (const customer of [...aboutToRemind, ...runOut]) {
+    if (budget.left <= 0) break;
+    if (budget.used > 0 && gapMs > 0) await pause(gapMs);
+    budget.left -= 1;
+    budget.used += 1;
+    const answer = await lookupVehicle(customer.reg, config);
+    // Told to slow down, or DVLA is not answering: stop asking for tonight. Dates stay as they are.
+    if (answer.outcome === 'busy' || (answer.outcome === 'unavailable' && answer.status !== 400)) {
+      budget.left = 0;
+      break;
+    }
+    out.datesChecked += 1;
+    const changed = answer.outcome === 'found' && answer.motDue && answer.motDue !== customer.mot_due;
+    if (changed) out.datesUpdated += 1;
+    statements.push(D.dvlaCheckedStatement(db, garage.id, customer.id, todayIso, changed ? answer.motDue : null));
+  }
+  if (statements.length) await db.batch(statements);
+  return out;
+}
+
+export async function runCheck(db, garage, todayIso) {
+  const reminderDays = reminderDaysOf(garage);
+  const customers = await D.listCustomers(db, garage.id);
+  const sentByCustomer = await sentByCustomerFor(db, garage.id);
 
   const statements = [];
   const channels = [];
@@ -165,7 +212,7 @@ function lastActionFor(customer, activity) {
   return { kind: 'sent', channels, dateShown: E.friendlyDate(latest) };
 }
 
-async function stateFor(db, garage, todayIso) {
+async function stateFor(db, garage, todayIso, canLookUp = false) {
   const reminderDays = reminderDaysOf(garage);
   const activity = await D.allActivity(db, garage.id);
   const customers = (await D.listCustomers(db, garage.id)).map(c => {
@@ -239,6 +286,7 @@ async function stateFor(db, garage, todayIso) {
       emailTemplate: garage.email_template,
       bothRule: garage.both_rule
     },
+    canLookUp,
     preview: {
       sms: E.renderMessage(garage.template, example, garage, Math.max(...reminderDays)),
       emailSubject: exampleEmail.subject,
@@ -258,7 +306,8 @@ async function stateFor(db, garage, todayIso) {
   };
 }
 
-function checkCustomer(body) {
+// With `dateOptional`, an empty date is allowed and comes back as mot_due null, to be looked up.
+function checkCustomer(body, dateOptional = false) {
   const name = String(body.name ?? '').trim().slice(0, 80);
   if (!name) return { error: 'Please enter a name.' };
   const phoneRaw = String(body.phone ?? '').trim();
@@ -269,8 +318,10 @@ function checkCustomer(body) {
   if (emailRaw && !email) return { error: 'That email address does not look right.' };
   const reg = E.normaliseReg(body.reg);
   if (!reg) return { error: 'That registration does not look right.' };
-  const motDue = E.parseDate(body.motDue);
-  if (!motDue) return { error: 'The MOT due date is not a date. Use DD/MM/YYYY.' };
+  const dateRaw = String(body.motDue ?? '').trim();
+  if (!dateRaw && !dateOptional) return { error: 'Please enter the date the MOT runs out.' };
+  const motDue = dateRaw ? E.parseDate(dateRaw) : null;
+  if (dateRaw && !motDue) return { error: 'The MOT due date is not a date. Use DD/MM/YYYY.' };
   return { customer: { name, mobile: phone.mobile, landline: phone.landline, email, reg, mot_due: motDue } };
 }
 
@@ -371,7 +422,7 @@ async function handle(request, env) {
   if (method === 'GET' && path === '/api/state') {
     const when = pretendDate(url.searchParams.get('today'));
     if (when.error) return fail(400, when.error);
-    return json(await stateFor(db, garage, when.today));
+    return json(await stateFor(db, garage, when.today, Boolean(dvlaConfig(env))));
   }
 
   if (method === 'GET' && path === '/api/summary') {
@@ -401,15 +452,47 @@ async function handle(request, env) {
   if (method === 'POST' && path === '/api/run') {
     const when = pretendDate(body.today);
     if (when.error) return fail(400, when.error);
-    return json({ ...(await runCheck(db, garage, when.today)), today: when.today });
+    // DVLA knows only the real date, so it is asked only when the check is for today.
+    const forToday = body.today === undefined || body.today === null || body.today === '';
+    const dates = forToday
+      ? await refreshDates(db, garage, when.today, dvlaConfig(env), { left: DVLA_MANUAL_LOOKUPS, used: 0 }, gapOf(env))
+      : { datesChecked: 0, datesUpdated: 0 };
+    return json({ ...(await runCheck(db, garage, when.today)), ...dates, today: when.today });
+  }
+
+  if (method === 'POST' && path === '/api/lookup') {
+    const config = dvlaConfig(env);
+    if (!config) return fail(400, 'No DVLA key is set for this mode.');
+    const reg = E.normaliseReg(body.reg);
+    if (!reg) return fail(400, 'That registration does not look right.');
+    const answer = await lookupVehicle(reg, config);
+    return json({ mode: config.mode, ...answer });
   }
 
   if (method === 'POST' && path === '/api/customers') {
-    const checked = checkCustomer(body);
+    const config = dvlaConfig(env);
+    const checked = checkCustomer(body, Boolean(config));
     if (checked.error) return fail(400, checked.error);
     if ((await D.countCustomers(db, garage.id)) >= MAX_CUSTOMERS) return fail(400, 'The demo holds up to 2,000 customers.');
-    await D.upsertCustomerStatement(db, garage.id, checked.customer).run();
-    return json({ ok: true });
+    const customer = checked.customer;
+    if (customer.mot_due) {
+      await D.upsertCustomerStatement(db, garage.id, customer).run();
+      return json({ ok: true });
+    }
+    // No date typed: ask DVLA for it.
+    const answer = await lookupVehicle(customer.reg, config);
+    if (answer.outcome === 'not_found') {
+      return fail(400, 'DVLA does not know that registration. Please check it, or type the date the MOT runs out.');
+    }
+    if (answer.outcome !== 'found') {
+      return fail(400, 'We could not check with DVLA just now. Please type the date the MOT runs out, or try again in a minute.');
+    }
+    if (!answer.motDue) {
+      return fail(400, 'DVLA has no MOT date for that registration. Please type the date the MOT runs out.');
+    }
+    const today = E.todayInLondon();
+    await D.upsertCustomerStatement(db, garage.id, { ...customer, mot_due: answer.motDue, dvla_checked: today }).run();
+    return json({ ok: true, lookedUp: true, motDue: answer.motDue, dueShown: E.fullDate(answer.motDue) });
   }
 
   if (method === 'POST' && path === '/api/customers/import') {
@@ -478,7 +561,10 @@ export default {
   async scheduled(event, env) {
     await getGarage(env.DB);
     const today = E.todayInLondon();
+    const config = dvlaConfig(env);
+    const budget = { left: DVLA_NIGHTLY_LOOKUPS, used: 0 };
     for (const garage of await D.allGarages(env.DB)) {
+      await refreshDates(env.DB, garage, today, config, budget, gapOf(env));
       await runCheck(env.DB, garage, today);
     }
   }

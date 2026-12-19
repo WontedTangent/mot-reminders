@@ -260,13 +260,17 @@ test('upgrading a version 3 database keeps its customers', async () => {
   const { env, call } = app();
   const before = (await call('GET', '/api/state')).json.customers.length;
   await env.DB.exec('ALTER TABLE customers DROP COLUMN dvla_checked');
+  await env.DB.exec('DROP INDEX IF EXISTS garages_slug');
+  for (const column of ['slug', 'passcode_salt', 'passcode_hash', 'failed_attempts', 'locked_until']) {
+    await env.DB.exec(`ALTER TABLE garages DROP COLUMN ${column}`);
+  }
   await env.DB.exec("UPDATE meta SET value = '3' WHERE key = 'schema_version'");
   const fresh = { DB: env.DB, ...KEYS };
   const res = await worker.fetch(new Request('https://upgrade.test/api/state'), { ...fresh, DB: wrap(env.DB) }, {});
   const state = await res.json();
   assert.equal(state.customers.length, before);
   const row = await env.DB.prepare("SELECT value FROM meta WHERE key = 'schema_version'").first();
-  assert.equal(row.value, '4');
+  assert.equal(row.value, '5');
   await env.DB.prepare('SELECT dvla_checked FROM customers LIMIT 1').first();
 });
 
@@ -276,6 +280,6 @@ function wrap(db) {
 }
 
 test('the garage page explains that the date can be left empty', async () => {
-  const res = await app(KEYS).call('GET', '/');
+  const res = await app(KEYS).call('GET', '/g/demo');
   assert.match(res.text, /we will look it up/i);
 });

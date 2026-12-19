@@ -58,3 +58,14 @@ Settings on the Worker:
 The keys are entered in the Cloudflare dashboard and are never in this repository. Uploads
 inherit the existing secrets (`bindings_inherit=strict`) rather than sending them again.
 The owner can check a single registration with `POST /api/lookup {"reg": "AA19MOT"}`.
+
+## Garages and signing in
+
+Each garage has its own private address, `/g/<code>`, and its own passcode. A garage sees and
+changes only its own customers. The owner adds garages on the Garages tab of `/owner`; the link
+and passcode are shown once, and only a salted hash of the passcode is stored. "New passcode"
+replaces it and ends that garage's existing sign-ins. Five wrong passcodes lock a sign-in for
+15 minutes (the owner sign-in too). The first garage is the demo (`/g/demo`), which signs in
+with the `DEMO_PASSCODE` secret and is the only one that can be reset. `/` goes to `/g/demo`.
+
+What is left to do is in `docs/todo.md`.

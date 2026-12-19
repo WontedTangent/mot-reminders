@@ -3,7 +3,8 @@ import { DEFAULT_REMINDER_DAYS, DEFAULT_TEMPLATE, DEFAULT_EMAIL_TEMPLATE, DEFAUL
 
 export const DEMO_GARAGE = { name: 'Riverside Motors', phone: '01632 960123' };
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
+export const DEMO_SLUG = 'demo';
 
 const TABLES = [
   `CREATE TABLE IF NOT EXISTS garages (
@@ -15,8 +16,15 @@ const TABLES = [
      email_template TEXT NOT NULL,
      both_rule TEXT NOT NULL DEFAULT 'both',
      contact_email TEXT,
+     slug TEXT,
+     passcode_salt TEXT,
+     passcode_hash TEXT,
+     failed_attempts INTEGER NOT NULL DEFAULT 0,
+     locked_until TEXT,
      created_at TEXT NOT NULL DEFAULT (datetime('now'))
    )`,
+  // The code in each garage's private link (/g/<slug>).
+  `CREATE UNIQUE INDEX IF NOT EXISTS garages_slug ON garages (slug)`,
   // A customer may have a mobile (texts), an email, a landline (for the call list), or none of them.
   `CREATE TABLE IF NOT EXISTS customers (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,30 +76,94 @@ export async function ensureSchema(db) {
     await db.batch(TABLES.map(sql => db.prepare(sql)));
   } else {
     // Version 3 adds the garage's own email address, for the weekly summary.
-    if (version === 2) await db.prepare('ALTER TABLE garages ADD COLUMN contact_email TEXT').run();
+    if (version < 3) await db.prepare('ALTER TABLE garages ADD COLUMN contact_email TEXT').run();
     // Version 4 adds the day each car was last checked with DVLA.
-    await db.prepare('ALTER TABLE customers ADD COLUMN dvla_checked TEXT').run();
+    if (version < 4) await db.prepare('ALTER TABLE customers ADD COLUMN dvla_checked TEXT').run();
+    // Version 5 gives every garage its own link and passcode. The garage already there becomes the demo.
+    if (version < 5) {
+      for (const column of ['slug TEXT', 'passcode_salt TEXT', 'passcode_hash TEXT', 'failed_attempts INTEGER NOT NULL DEFAULT 0', 'locked_until TEXT']) {
+        await db.prepare(`ALTER TABLE garages ADD COLUMN ${column}`).run();
+      }
+      await db.prepare('UPDATE garages SET slug = ? WHERE id = (SELECT MIN(id) FROM garages)').bind(DEMO_SLUG).run();
+      await db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS garages_slug ON garages (slug)').run();
+    }
   }
   await db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").bind(String(SCHEMA_VERSION)).run();
 }
 
-export async function firstGarage(db) {
-  return db.prepare('SELECT * FROM garages ORDER BY id LIMIT 1').first();
+export async function demoGarage(db) {
+  return db.prepare('SELECT * FROM garages WHERE slug = ?').bind(DEMO_SLUG).first();
+}
+
+export async function garageBySlug(db, slug) {
+  return db.prepare('SELECT * FROM garages WHERE slug = ?').bind(slug).first();
+}
+
+export async function garageById(db, id) {
+  return db.prepare('SELECT * FROM garages WHERE id = ?').bind(id).first();
+}
+
+// Every garage with how many customers it has, for the owner. Never the passcode fields.
+export async function garagesForOwner(db) {
+  const sql = `SELECT g.id, g.name, g.phone, g.slug, g.contact_email, g.locked_until, g.created_at,
+                      (SELECT COUNT(*) FROM customers c WHERE c.garage_id = g.id) AS customers
+               FROM garages g ORDER BY g.id`;
+  return (await db.prepare(sql).all()).results;
+}
+
+export async function createGarage(db, g) {
+  await db
+    .prepare(
+      `INSERT INTO garages (name, phone, reminder_days, template, email_template, both_rule, contact_email, slug, passcode_salt, passcode_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(g.name, g.phone, JSON.stringify(DEFAULT_REMINDER_DAYS), DEFAULT_TEMPLATE, DEFAULT_EMAIL_TEMPLATE, DEFAULT_BOTH_RULE, g.contactEmail, g.slug, g.salt, g.hash)
+    .run();
+  return garageBySlug(db, g.slug);
+}
+
+// A new passcode also clears any lock and the count of wrong tries.
+export async function setPasscode(db, garageId, salt, hash) {
+  await db.prepare('UPDATE garages SET passcode_salt = ?, passcode_hash = ?, failed_attempts = 0, locked_until = NULL WHERE id = ?').bind(salt, hash, garageId).run();
+}
+
+// One more wrong passcode. At `maxTries` the sign-in is locked until `lockedUntilIso` and the count starts again.
+export async function recordFailure(db, garage, maxTries, lockedUntilIso) {
+  const tries = (garage.failed_attempts || 0) + 1;
+  if (tries >= maxTries) {
+    await db.prepare('UPDATE garages SET failed_attempts = 0, locked_until = ? WHERE id = ?').bind(lockedUntilIso, garage.id).run();
+  } else {
+    await db.prepare('UPDATE garages SET failed_attempts = ? WHERE id = ?').bind(tries, garage.id).run();
+  }
+}
+
+export async function clearFailures(db, garageId) {
+  await db.prepare('UPDATE garages SET failed_attempts = 0, locked_until = NULL WHERE id = ?').bind(garageId).run();
+}
+
+export async function getMeta(db, key) {
+  const row = await db.prepare('SELECT value FROM meta WHERE key = ?').bind(key).first();
+  return row ? row.value : null;
+}
+
+export async function setMeta(db, key, value) {
+  await db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').bind(key, String(value)).run();
 }
 
 export async function allGarages(db) {
   return (await db.prepare('SELECT * FROM garages ORDER BY id').all()).results;
 }
 
+// Puts the demo garage back to its invented sample customers. Other garages are never touched.
 export async function seedDemo(db, todayIso) {
-  let garage = await firstGarage(db);
+  let garage = await demoGarage(db);
   const defaults = [DEMO_GARAGE.name, DEMO_GARAGE.phone, JSON.stringify(DEFAULT_REMINDER_DAYS), DEFAULT_TEMPLATE, DEFAULT_EMAIL_TEMPLATE, DEFAULT_BOTH_RULE];
   if (!garage) {
     await db
-      .prepare('INSERT INTO garages (name, phone, reminder_days, template, email_template, both_rule) VALUES (?, ?, ?, ?, ?, ?)')
-      .bind(...defaults)
+      .prepare('INSERT INTO garages (name, phone, reminder_days, template, email_template, both_rule, slug) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(...defaults, DEMO_SLUG)
       .run();
-    garage = await firstGarage(db);
+    garage = await demoGarage(db);
   } else {
     await db
       .prepare('UPDATE garages SET name = ?, phone = ?, reminder_days = ?, template = ?, email_template = ?, both_rule = ?, contact_email = NULL WHERE id = ?')
@@ -108,7 +180,7 @@ export async function seedDemo(db, todayIso) {
       .bind(garage.id, c.name, c.mobile, c.landline, c.email, c.reg, c.mot_due, c.opted_out)
   );
   await db.batch(insert);
-  return firstGarage(db);
+  return demoGarage(db);
 }
 
 export async function listCustomers(db, garageId) {

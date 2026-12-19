@@ -59,6 +59,15 @@ main { max-width: 1040px; margin: 0 auto; padding: 18px 16px 60px; }
 .btn.small { padding: 5px 10px; font-size: 14px; font-weight: 500; }
 .btn.danger { border-color: var(--red); color: var(--red); }
 .btn:disabled { opacity: .5; cursor: default; }
+.grow { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--line, #d8d8d8); }
+.grow .who { flex: 1 1 220px; min-width: 0; }
+.grow .who b { display: block; }
+.grow .who span { display: block; font-size: 14px; color: #555; overflow-wrap: anywhere; }
+.newpass { border: 2px solid var(--green); border-radius: 4px; padding: 12px 14px; margin: 16px 0; background: #fff; }
+.newpass p { margin: 6px 0; }
+.newpass code { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+h2.sub { font-size: 18px; margin: 22px 0 8px; }
+p.hint { color: #555; margin: 0 0 6px; }
 
 .notice { margin-top: 10px; padding: 9px 12px; border-left: 5px solid var(--green); background: var(--green-soft); font-weight: 500; }
 .notice.bad { border-left-color: var(--red); background: var(--red-soft); }
@@ -136,7 +145,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">MOT <b>Reminders</b></span><span class="garage">Owner's view · <span id="garageName"></span> · test mode, nothing is sent</span><a href="/">Open the garage's page</a></div></header>
+<header class="top"><div class="top-in"><span class="brand">MOT <b>Reminders</b></span><span class="garage">Owner's view · <span id="garageName"></span> · test mode, nothing is sent</span><a id="garageLink" href="/g/demo">Open this garage's page</a></div></header>
 
 <section class="gate" id="gate" hidden>
   <h1>Owner passcode</h1>
@@ -170,6 +179,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     <button class="tab" role="tab" id="tab-texts" aria-selected="false" aria-controls="panel-texts">Messages<span class="count" id="cTexts"></span></button>
     <button class="tab" role="tab" id="tab-calls" aria-selected="false" aria-controls="panel-calls">To ring<span class="count" id="cCalls"></span></button>
     <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings">Settings</button>
+    <button class="tab" role="tab" id="tab-garages" aria-selected="false" aria-controls="panel-garages">Garages<span class="count" id="cGarages"></span></button>
   </div>
 
   <section class="panel" id="panel-customers" role="tabpanel" aria-labelledby="tab-customers">
@@ -202,6 +212,24 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   <section class="panel" id="panel-calls" role="tabpanel" aria-labelledby="tab-calls" hidden>
     <p class="help">Customers with no mobile or email can't be sent a reminder, so they are listed here to ring when their MOT is coming up.</p>
     <div class="rows" id="callRows"></div>
+  </section>
+
+  <section class="panel" id="panel-garages" role="tabpanel" aria-labelledby="tab-garages" hidden>
+    <p class="hint">Each garage has its own private link and passcode, and sees only its own customers. Everything else in this view shows one garage at a time: the one marked "Looking at this one".</p>
+    <div id="garageList"></div>
+    <div class="newpass" id="gNew" hidden>
+      <b id="gNewTitle"></b>
+      <p>Give these two things to the garage. The passcode is shown only this once: copy it now.</p>
+      <p>Link: <code id="gNewLink"></code></p>
+      <p>Passcode: <code id="gNewPass"></code></p>
+    </div>
+    <h2 class="sub">Add a garage</h2>
+    <form class="settings" id="garageForm">
+      <label class="f">Garage name<input id="gName" required maxlength="60"></label>
+      <label class="f">Phone number for bookings<input id="gPhone" required maxlength="20" inputmode="tel"></label>
+      <label class="f wide">Email for their weekly summary (optional)<input id="gEmail" type="email" maxlength="120"></label>
+      <div class="f wide"><button class="btn go" type="submit">Add a garage</button></div>
+    </form>
   </section>
 
   <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -263,8 +291,12 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     box.hidden = !text;
   }
 
+  // Which garage this view is looking at ('' means the demo garage).
+  var chosen = '';
+
   function api(method, path, body) {
     var init = { method: method, headers: {}, credentials: 'same-origin' };
+    if (chosen) init.headers['x-garage'] = chosen;
     if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
     return fetch(path, init).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
@@ -376,6 +408,8 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     var g = state.garage;
     var days = g.reminderDays.slice().sort(function (a, b) { return a - b; });
     $('garageName').textContent = g.name;
+    $('garageLink').href = '/g/' + g.slug;
+    $('resetBtn').hidden = g.slug !== 'demo';
     $('aDue').required = !state.canLookUp;
     $('nNow').textContent = state.counts.dueNow;
     $('nSoon').textContent = state.counts.dueSoon;
@@ -416,8 +450,69 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
       $('summaryTo').textContent = summary.to ? 'To: ' + summary.to : 'To: the garage has not given an email address yet.';
       $('summarySubject').textContent = 'Subject: ' + summary.subject;
       $('summaryBody').textContent = summary.body;
+      return api('GET', '/api/garages');
+    }).then(function (data) { drawGarages(data.garages); });
+  }
+
+  // ----- garages -----
+  var passArmed = 0;
+  function drawGarages(list) {
+    var box = $('garageList');
+    box.textContent = '';
+    $('cGarages').textContent = list.length;
+    list.forEach(function (g) {
+      var row = el('div', 'grow');
+      var who = el('div', 'who');
+      who.appendChild(el('b', '', g.name + (g.locked ? ' (sign-in locked for 15 minutes)' : '')));
+      who.appendChild(el('span', '', plural(g.customers, 'customer', 'customers') + ' · ' + location.origin + g.link));
+      row.appendChild(who);
+      var looking = g.slug === state.garage.slug;
+      var look = el('button', 'btn small', looking ? 'Looking at this one' : 'Look at this garage');
+      look.type = 'button';
+      look.disabled = looking;
+      look.addEventListener('click', function () {
+        chosen = g.slug;
+        pretend = '';
+        load().then(function () { say('Now looking at ' + g.name + '.'); }).catch(showError);
+      });
+      row.appendChild(look);
+      if (g.slug !== 'demo') {
+        var fresh = el('button', 'btn small danger', 'New passcode');
+        fresh.type = 'button';
+        fresh.addEventListener('click', function () {
+          if (passArmed !== g.id) {
+            passArmed = g.id;
+            fresh.textContent = 'Press again: their old passcode will stop working';
+            setTimeout(function () { if (passArmed === g.id) { passArmed = 0; fresh.textContent = 'New passcode'; } }, 5000);
+            return;
+          }
+          passArmed = 0;
+          api('POST', '/api/garages/' + g.id + '/passcode', {}).then(function (out) {
+            showPasscode('New passcode for ' + out.name, out);
+            return load();
+          }).catch(showError);
+        });
+        row.appendChild(fresh);
+      }
+      box.appendChild(row);
     });
   }
+
+  function showPasscode(title, out) {
+    $('gNewTitle').textContent = title;
+    $('gNewLink').textContent = location.origin + out.link;
+    $('gNewPass').textContent = out.passcode;
+    $('gNew').hidden = false;
+  }
+
+  $('garageForm').addEventListener('submit', function (event) {
+    event.preventDefault();
+    api('POST', '/api/garages', { name: $('gName').value, phone: $('gPhone').value, contactEmail: $('gEmail').value }).then(function (out) {
+      showPasscode(out.name + ' has been added', out);
+      $('garageForm').reset();
+      return load();
+    }).catch(showError);
+  });
 
   function showError(error) { if (error.message !== 'signin') say(error.message, true); }
 
@@ -428,9 +523,9 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
   }
 
   // ----- tabs -----
-  ['customers', 'texts', 'calls', 'settings'].forEach(function (name) {
+  ['customers', 'texts', 'calls', 'settings', 'garages'].forEach(function (name) {
     $('tab-' + name).addEventListener('click', function () {
-      ['customers', 'texts', 'calls', 'settings'].forEach(function (other) {
+      ['customers', 'texts', 'calls', 'settings', 'garages'].forEach(function (other) {
         $('tab-' + other).setAttribute('aria-selected', other === name ? 'true' : 'false');
         $('panel-' + other).hidden = other !== name;
       });
@@ -513,7 +608,7 @@ ul.errs { margin: 8px 0 0; padding-left: 20px; color: var(--red); font-size: 14p
     event.preventDefault();
     fetch('/api/owner/login', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ passcode: $('passcode').value }) })
       .then(function (res) {
-        if (!res.ok) { $('gateError').textContent = 'That passcode is not right.'; $('gateError').hidden = false; return; }
+        if (!res.ok) { $('gateError').textContent = res.status === 429 ? 'Too many wrong passcodes. Please wait 15 minutes and try again.' : 'That passcode is not right.'; $('gateError').hidden = false; return; }
         $('gateError').hidden = true;
         $('passcode').value = '';
         return load();
@@ -682,8 +777,11 @@ ul.errs { color: #a12a17; padding-left: 22px; }
     if (text) box.scrollIntoView({ block: 'nearest' });
   }
 
+  // The code in this garage's own link: /g/<code>.
+  var SLUG = (location.pathname.match(/^\/g\/([a-z0-9]+)/) || [])[1] || 'demo';
+
   function api(method, path, body) {
-    var init = { method: method, headers: {}, credentials: 'same-origin' };
+    var init = { method: method, headers: { 'x-garage': SLUG }, credentials: 'same-origin' };
     if (body !== undefined) { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify(body); }
     return fetch(path, init).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
@@ -861,9 +959,9 @@ ul.errs { color: #a12a17; padding-left: 22px; }
 
   $('gateForm').addEventListener('submit', function (event) {
     event.preventDefault();
-    fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ passcode: $('passcode').value }) })
+    fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ slug: SLUG, passcode: $('passcode').value }) })
       .then(function (res) {
-        if (!res.ok) { $('gateError').textContent = 'That passcode is not right. Please check it and try again.'; $('gateError').hidden = false; return; }
+        if (!res.ok) { $('gateError').textContent = res.status === 429 ? 'Too many wrong passcodes. Please wait 15 minutes and try again.' : 'That passcode is not right. Please check it and try again.'; $('gateError').hidden = false; return; }
         $('gateError').hidden = true;
         $('passcode').value = '';
         return load();

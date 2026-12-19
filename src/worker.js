@@ -8,7 +8,12 @@ import { dvlaConfig, lookupVehicle } from './dvla.js';
 
 const MAX_CUSTOMERS = 2000;
 const MAX_BODY_BYTES = 200_000;
-const COOKIE = 'mot_demo';
+const COOKIE = 'mot_g';
+// Wrong passcodes allowed before a sign-in is locked, and for how long.
+const MAX_TRIES = 5;
+const LOCK_MINUTES = 15;
+const WRONG_PASSCODE = 'That passcode is not right.';
+const LOCKED = 'Too many wrong passcodes. Please wait 15 minutes and try again.';
 const OWNER_COOKIE = 'mot_owner';
 // Only the owner may run the check by hand, reset the demo, change wording or pretend the date.
 const OWNER_ONLY = new Set(['/api/run', '/api/reset', '/api/settings', '/api/summary', '/api/lookup']);
@@ -27,13 +32,13 @@ const fail = (status, error) => json({ error }, status);
 
 let ready = new WeakSet();
 
-// Create the tables and the demo garage the first time this database is used.
+// Create the tables and the demo garage the first time this database is used. Returns the demo garage.
 async function getGarage(db) {
   if (!ready.has(db)) {
     await D.ensureSchema(db);
     ready.add(db);
   }
-  return (await D.firstGarage(db)) || D.seedDemo(db, E.todayInLondon());
+  return (await D.demoGarage(db)) || D.seedDemo(db, E.todayInLondon());
 }
 
 function reminderDaysOf(garage) {
@@ -165,29 +170,100 @@ function cookieValue(request, name) {
   return match ? match.slice(name.length + 1) : '';
 }
 
-// Who is asking: the owner (PurePC), a garage, or nobody.
-async function whoIs(request, env) {
+// Passcodes are generated here, never chosen, so they are long and random. Only a salted hash is kept.
+const SLUG_LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
+const PASS_WORDS = ('anvil axle bolt brake cable chain clutch crank diesel engine fender flange gasket gear grease hoist ' +
+  'jack lathe lever nozzle piston pulley ratchet rivet rotor socket spanner spring sprocket torque tyre valve washer wheel winch wrench').split(' ');
+
+function randomInts(count) {
+  return [...crypto.getRandomValues(new Uint32Array(count))];
+}
+function newSlug() {
+  return randomInts(12).map(n => SLUG_LETTERS[n % SLUG_LETTERS.length]).join('');
+}
+function newPasscode() {
+  const [a, b, c, d, n] = randomInts(5);
+  return [a, b, c, d].map(x => PASS_WORDS[x % PASS_WORDS.length]).join('-') + '-' + String(100000 + (n % 900000));
+}
+function newSalt() {
+  return randomInts(4).map(n => n.toString(16).padStart(8, '0')).join('');
+}
+const hashPasscode = (salt, passcode) => tokenFor('passcode', `${salt}:${passcode}`);
+
+// What a garage's sign-in is checked against: its own passcode hash, or for the demo garage the DEMO_PASSCODE.
+async function passcodeMatches(garage, given, env) {
+  if (garage.passcode_hash) return sameText(await hashPasscode(garage.passcode_salt, given), garage.passcode_hash);
+  if (garage.slug === D.DEMO_SLUG && env.DEMO_PASSCODE) return sameText(await tokenFor('demo', given), await tokenFor('demo', env.DEMO_PASSCODE));
+  return false;
+}
+
+// The cookie for a signed-in garage is "<garage id>.<signature>". The signature changes when the
+// passcode changes, which ends old sign-ins, and cannot be worked out without the owner passcode.
+async function sessionFor(garage, env) {
+  const secret = garage.passcode_hash || (garage.slug === D.DEMO_SLUG ? env.DEMO_PASSCODE : '') || '';
+  return `${garage.id}.${await tokenFor('session', `${garage.id}:${secret}:${env.OWNER_PASSCODE || ''}`)}`;
+}
+
+const isLocked = until => Boolean(until) && until > new Date().toISOString();
+const lockUntil = () => new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString();
+
+// Who is asking: the owner (PurePC), a garage, or nobody. `garage` is the garage being looked at.
+// The page sends the code from its link in the x-garage header: a garage's sign-in only opens its
+// own link, and the owner uses it to choose which garage to look at (the demo if none is given).
+async function whoIs(request, env, db) {
+  const slug = request.headers.get('x-garage') || '';
   let owner;
   if (env.OWNER_PASSCODE) {
     owner = sameText(cookieValue(request, OWNER_COOKIE), await tokenFor('owner', env.OWNER_PASSCODE));
   } else {
     owner = !env.DEMO_PASSCODE; // nothing set at all: local use, everything open
   }
-  let garage = owner;
-  if (!garage) {
-    garage = env.DEMO_PASSCODE
-      ? sameText(cookieValue(request, COOKIE), await tokenFor('demo', env.DEMO_PASSCODE))
-      : false;
+  if (owner) {
+    const garage = slug ? await D.garageBySlug(db, slug) : await getGarage(db);
+    return { owner, garage, missing: !garage };
   }
+  const cookie = cookieValue(request, COOKIE);
+  const id = Number(cookie.split('.')[0]);
+  if (!Number.isInteger(id) || id <= 0) return { owner, garage: null };
+  const garage = await D.garageById(db, id);
+  if (!garage || !sameText(cookie, await sessionFor(garage, env))) return { owner, garage: null };
+  if (slug && slug !== garage.slug) return { owner, garage: null };
   return { owner, garage };
 }
 
-async function login(body, expected, kind, cookieName) {
-  if (!expected) return fail(401, 'That passcode is not right.');
-  const given = String(body.passcode ?? '');
-  if (!sameText(await tokenFor(kind, given), await tokenFor(kind, expected))) return fail(401, 'That passcode is not right.');
-  const cookie = `${cookieName}=${await tokenFor(kind, expected)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
+async function garageLogin(db, env, body) {
+  const garage = await D.garageBySlug(db, String(body.slug ?? D.DEMO_SLUG));
+  if (!garage) return fail(401, WRONG_PASSCODE);
+  if (isLocked(garage.locked_until)) return fail(429, LOCKED);
+  if (!(await passcodeMatches(garage, String(body.passcode ?? ''), env))) {
+    await D.recordFailure(db, garage, MAX_TRIES, lockUntil());
+    return fail(401, WRONG_PASSCODE);
+  }
+  if (garage.failed_attempts || garage.locked_until) await D.clearFailures(db, garage.id);
+  const cookie = `${COOKIE}=${await sessionFor(garage, env)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
   return json({ ok: true }, 200, { 'set-cookie': cookie });
+}
+
+async function ownerLogin(db, env, body) {
+  if (isLocked(await D.getMeta(db, 'owner_locked_until'))) return fail(429, LOCKED);
+  const given = String(body.passcode ?? '');
+  if (!env.OWNER_PASSCODE || !sameText(await tokenFor('owner', given), await tokenFor('owner', env.OWNER_PASSCODE))) {
+    const tries = Number((await D.getMeta(db, 'owner_failed')) || 0) + 1;
+    if (tries >= MAX_TRIES) {
+      await D.setMeta(db, 'owner_failed', 0);
+      await D.setMeta(db, 'owner_locked_until', lockUntil());
+    } else {
+      await D.setMeta(db, 'owner_failed', tries);
+    }
+    return fail(401, WRONG_PASSCODE);
+  }
+  if (await D.getMeta(db, 'owner_failed')) await D.setMeta(db, 'owner_failed', 0);
+  const cookie = `${OWNER_COOKIE}=${await tokenFor('owner', env.OWNER_PASSCODE)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000`;
+  return json({ ok: true }, 200, { 'set-cookie': cookie });
+}
+
+function garageForOwner(g) {
+  return { id: g.id, name: g.name, phone: g.phone, slug: g.slug, link: `/g/${g.slug}`, contactEmail: g.contact_email || '', customers: g.customers ?? 0, locked: isLocked(g.locked_until) };
 }
 
 // ---------- what the page shows ----------
@@ -280,6 +356,7 @@ async function stateFor(db, garage, todayIso, canLookUp = false) {
     garage: {
       name: garage.name,
       phone: garage.phone,
+      slug: garage.slug,
       contactEmail: garage.contact_email || null,
       reminderDays,
       template: garage.template,
@@ -382,8 +459,11 @@ async function handle(request, env) {
   const path = url.pathname;
   const method = request.method;
 
-  if (method === 'GET' && (path === '/' || path === '/owner')) {
-    return new Response(path === '/' ? GARAGE_PAGE : OWNER_PAGE, {
+  // The bare address goes to the demo garage's page. Every garage has its own address, /g/<code>.
+  if (method === 'GET' && path === '/') return new Response(null, { status: 302, headers: { location: `/g/${D.DEMO_SLUG}`, 'cache-control': 'no-store' } });
+  const garagePage = /^\/g\/[a-z0-9]{1,40}$/.test(path);
+  if (method === 'GET' && (garagePage || path === '/owner')) {
+    return new Response(garagePage ? GARAGE_PAGE : OWNER_PAGE, {
       headers: {
         'content-type': 'text/html; charset=utf-8',
         'cache-control': 'no-store',
@@ -402,22 +482,50 @@ async function handle(request, env) {
     body = parsed.body;
   }
 
+  const db = env.DB;
+  await getGarage(db);
+  const open = !env.OWNER_PASSCODE && !env.DEMO_PASSCODE; // nothing set at all: local use
+
   if (method === 'POST' && path === '/api/login') {
-    if (!env.DEMO_PASSCODE) return json({ ok: true });
-    return login(body, env.DEMO_PASSCODE, 'demo', COOKIE);
+    return open ? json({ ok: true }) : garageLogin(db, env, body);
   }
   if (method === 'POST' && path === '/api/owner/login') {
-    if (!env.OWNER_PASSCODE && !env.DEMO_PASSCODE) return json({ ok: true });
-    return login(body, env.OWNER_PASSCODE, 'owner', OWNER_COOKIE);
+    return open ? json({ ok: true }) : ownerLogin(db, env, body);
   }
 
-  const who = await whoIs(request, env);
+  const who = await whoIs(request, env, db);
+  if (who.missing) return fail(404, 'There is no garage with that link.');
   if (!who.garage) return fail(401, 'Please enter the passcode.');
   const pretending = path === '/api/state' && url.searchParams.get('today');
-  if (!who.owner && (OWNER_ONLY.has(path) || pretending)) return fail(403, 'That is only available in the owner view.');
+  const ownerPath = OWNER_ONLY.has(path) || path.startsWith('/api/garages');
+  if (!who.owner && (ownerPath || pretending)) return fail(403, 'That is only available in the owner view.');
+  const garage = who.garage;
 
-  const db = env.DB;
-  const garage = await getGarage(db);
+  // ---------- the owner's list of garages ----------
+
+  if (method === 'GET' && path === '/api/garages') {
+    return json({ garages: (await D.garagesForOwner(db)).map(garageForOwner) });
+  }
+
+  if (method === 'POST' && path === '/api/garages') {
+    const checked = checkDetails(body);
+    if (checked.error) return fail(400, checked.error);
+    const passcode = newPasscode();
+    const salt = newSalt();
+    const made = await D.createGarage(db, { ...checked.details, slug: newSlug(), salt, hash: await hashPasscode(salt, passcode) });
+    // The passcode is shown this once and cannot be read back later.
+    return json({ ...garageForOwner(made), passcode });
+  }
+
+  const passcodeFor = /^\/api\/garages\/(\d+)\/passcode$/.exec(path);
+  if (method === 'POST' && passcodeFor) {
+    const target = await D.garageById(db, Number(passcodeFor[1]));
+    if (!target) return fail(404, 'There is no such garage.');
+    const passcode = newPasscode();
+    const salt = newSalt();
+    await D.setPasscode(db, target.id, salt, await hashPasscode(salt, passcode));
+    return json({ ...garageForOwner(target), locked: false, passcode });
+  }
 
   if (method === 'GET' && path === '/api/state') {
     const when = pretendDate(url.searchParams.get('today'));
@@ -540,6 +648,7 @@ async function handle(request, env) {
   }
 
   if (method === 'POST' && path === '/api/reset') {
+    if (garage.slug !== D.DEMO_SLUG) return fail(400, 'Only the demo garage can be reset.');
     await D.seedDemo(db, E.todayInLondon());
     return json({ ok: true });
   }

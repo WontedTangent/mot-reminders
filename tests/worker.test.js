@@ -25,9 +25,9 @@ function app(extraEnv = {}) {
 
 const byName = (state, name) => state.customers.find(c => c.name === name);
 
-test('the page is served at /', async () => {
+test('the garage page is served at its own address', async () => {
   const { call } = app();
-  const res = await call('GET', '/');
+  const res = await call('GET', '/g/demo');
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type'), /text\/html/);
   assert.match(res.text, /MOT Reminders/);
@@ -312,7 +312,7 @@ test('reset puts the invented customers and default settings back', async () => 
 
 test('with a passcode set, the data needs signing in first', async () => {
   const { call } = app({ DEMO_PASSCODE: 'spanner-42' });
-  assert.equal((await call('GET', '/')).status, 200, 'the page itself always loads');
+  assert.equal((await call('GET', '/g/demo')).status, 200, 'the page itself always loads');
   assert.equal((await call('GET', '/api/state')).status, 401);
   assert.equal((await call('POST', '/api/run', {})).status, 401);
   assert.equal((await call('POST', '/api/login', { passcode: 'wrong' })).status, 401);
@@ -381,7 +381,7 @@ async function signIn(call, path, passcode) {
 
 test('the garage page is plain and has no test tools; the owner page has them', async () => {
   const { call } = app();
-  const garagePage = await call('GET', '/');
+  const garagePage = await call('GET', '/g/demo');
   assert.match(garagePage.text, /MOTs coming up/);
   assert.equal(/Pretend today|Reset demo data|Run tonight/.test(garagePage.text), false);
   const ownerPage = await call('GET', '/owner');

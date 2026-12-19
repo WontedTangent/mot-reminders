@@ -29,10 +29,14 @@ Kept up to date as things are agreed. Last updated 19 December 2026.
    - an agent that reads scanned or photographed pages (diary, printout) into the list: it reads
      name, phone and registration, DVLA catches misread plates, and anything it is unsure of goes
      on a "please check" list. Needs an AI key, and must be covered in the privacy notice.
-6. **Send emails** through Zoho ZeptoMail: customer email reminders and the garage's weekly
+6. **Send emails** through Zoho ZeptoMail (replies asking to stop must be read and acted on first): customer email reminders and the garage's weekly
    summary. Needs a ZeptoMail account, its key as a secret, and DNS records on purepc.co.uk.
 
 ## With Stephen
+
+- Legal pack drafted 19 Dec (compliance check, privacy notice, terms, data agreement, wording for
+  garages): https://claude.ai/artifact/7WcCqcwivCZh14cK2ac4sB . For a solicitor to check; the main
+  question is whether garages can rely on the existing-customer rule for reminders.
 
 - ICO registration (cancelled September 2025; needed before any real customer data).
 - Have the privacy notice, terms and data agreement checked once drafted.
